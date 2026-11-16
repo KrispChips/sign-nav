@@ -19,14 +19,15 @@ inbound firewall rules.
 | frames | `http://<phone>:8080/frames.mjpg` | MJPEG (`multipart/x-mixed-replace`), newest frame only, `--source` |
 | | `http://<phone>:8080/snapshot.jpg`, `http://<phone>:8080/` | one frame / a page to check it in a browser |
 | speech | `tcp <phone>:9002`, PC → phone | one JSON line per sentence: `{"text": "...", "kind": "sign"\|"place", "t": <unix s>, "ttl_s": 10\|3}` |
-| user input | same `tcp <phone>:9002` link, phone → PC | one JSON line per input: `{"event": "speech", "text": "read it", "t": <unix s>}` (voice), `{"event": "button"}` (the app's **Read it** button), `{"event": "select"}`, `{"event": "capture", "direction": "short_press"}`, `{"event": "nav", "direction": "left"}` (glasses gestures, DAT Inputs). Unknown events are ignored. |
+| user input | same `tcp <phone>:9002` link, phone → PC | one JSON line per input: `{"event": "speech", "text": "read it", "t": <unix s>, "partial": "true"|"false", "utt": "<n>"}` (voice: partial results while the user talks and the final one after a pause, same `utt`; a command in a partial (read / repeat / stop) is acted on at once and the rest of that utterance ignored), `{"event": "button"}` (the app's **Read it** button), `{"event": "select"}`, `{"event": "capture", "direction": "short_press"}`, `{"event": "nav", "direction": "left"}` (glasses gestures, DAT Inputs). Unknown events are ignored. |
 | head yaw | `tcp <phone>:9003`, phone → PC | JSON lines ~30/s: `{"yaw_deg": <deg, + = turning right>, "t": <unix s>}` |
 
 User input (with `main.py --goal`): voice is recognised on the phone (Android speech
 recognition, on-device when available, through the glasses' microphones over Bluetooth if
 "Use the glasses' microphone" is ticked) and only the text is sent. Listening pauses while
 the phone speaks. The PC decides what it means (`commands.py`, `guide.py`): "read it" /
-"yes" reads the sign it just offered, "what was that" / "repeat" repeats the last
+"yes" reads the sign it just offered (or, with nothing offered, the newest sign it read; also
+"can you read it", "what does that sign say"), "what was that" / "repeat" repeats the last
 instruction, "I usually go left" is kept as the user's own route knowledge, "stop guiding"
 ends. Because listening is always on, speech the PC can't place (someone else talking) is
 logged and ignored unless it has just asked a question. The Read it button and a glasses tap

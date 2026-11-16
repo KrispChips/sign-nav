@@ -25,6 +25,9 @@ from targets import BuildingRule, parse_target
 
 ASK_TTL = 10.0          # a "Want to hear it?" question expires after this (s)
 READ_GRACE = 30.0       # ...but "read it" still reads that sign this long after it was asked
+LAST_SIGN_S = 20.0      # otherwise "read it" reads the newest sign read this recently (s),
+TOGETHER_S = 4.0        # ...with others read within this long of it (signs seen together),
+MAX_READ_SIGNS = 3      # ...at most this many, newest first
 NOTE_WINDOW = 30.0      # after the opening question, any reply counts as route knowledge
 SAFETY_FACILITIES = frozenset({"exit", "stairs"})
 CHOICE_WINDOW = 60.0    # after a disagreement, "let's go right" is the user's choice (s)
@@ -137,7 +140,9 @@ class Guide:
         self.user_side: Optional[str] = None
         self.disagreement_said = False
         self.disagreement: Optional[tuple[float, str]] = None   # (t, the sign's side)
+        self.recent: list[Read] = []         # every sign read, spoken or not, for "read it"
         self.done = False
+        self.stopped = False                 # the user said "stop guiding"
         self.arrived_text: Optional[str] = None
         self.question_t: Optional[float] = None
 
@@ -204,7 +209,7 @@ class Guide:
                 return Decision("nothing", "Okay.", t, reason="declined the sign")
             return Decision("nothing", None, t, reason="no")
         if cmd.kind == "stop":
-            self.done = True
+            self.done = self.stopped = True
             self.asked = None
             return Decision("stop", "Stopped guiding.", t)
         if cmd.kind in ("read", "yes"):
@@ -216,7 +221,7 @@ class Guide:
                                 a.read.sign_id, reason=f"{cmd.source} on a pending question")
             if cmd.kind == "yes":
                 return Decision("nothing", None, t, reason="yes with nothing pending")
-            return self._repeat(t, cmd.source)
+            return self._read_latest(t, cmd.source)
         if cmd.kind == "repeat":
             return self._repeat(t, cmd.source)
         return Decision("unclear", "Sorry, I didn't catch that.", t, reason=f"heard {cmd.text!r}")
@@ -236,16 +241,47 @@ class Guide:
             return Decision("repeat", self.current.text, t, self.current.sign_id, reason=source)
         return Decision("nothing", "Nothing to read yet.", t, reason=source)
 
+    def _read_latest(self, t: float, source: str) -> Decision:
+        """"Read it" with no question pending: read the sign(s) just read, whatever was decided
+        about them (noted signs too: the user asked, so they want it)."""
+        recent = [r for r in self.recent if 0 <= t - r.t <= LAST_SIGN_S]
+        if not recent:
+            if not self.recent:
+                return Decision("nothing", "Nothing to read yet.", t, reason=source)
+            return Decision("nothing", "I haven't read a sign in the last few seconds.", t,
+                            reason=f"{source}: no recent sign")
+        newest = max(r.t for r in recent)
+        seen, texts, ids = set(), [], []
+        for r in sorted(recent, key=lambda r: r.t, reverse=True):
+            if r.t < newest - TOGETHER_S or r.sign_id in ids:
+                continue
+            ids.append(r.sign_id)
+            text = direction.describe(r.entries, r.rel, r.mount)
+            if text and text not in seen:
+                seen.add(text)
+                texts.append(text)
+            if len(texts) == MAX_READ_SIGNS:
+                break
+        self.asked = None
+        return Decision("read", " ".join(texts) or "I couldn't make out that sign.", t, ids[0],
+                        reason=f"{source}: latest sign" + ("s" if len(texts) > 1 else ""))
+
     # ------------------------------------------------------------ sign reads
 
     def on_read(self, read: Read) -> Decision:
+        self.recent = [r for r in self.recent if read.t - r.t <= LAST_SIGN_S] + [read]
         self._establish(read)
         m = match_sign(self.target, read.entries, self.rule, read.ocr_text, self.context)
         where = direction.where(read.rel)
         way = direction.arrow_phrase(m.arrow, read.rel, read.mount) if m.arrow else None
 
+        if self.stopped:
+            return self._note(read, m, "guidance stopped")
         if self.done:
-            return self._note(read, m, "guidance finished")
+            # Arrived: no more guidance, but other signs are offered as without a goal.
+            if m.arrived:
+                return self._note(read, m, "already arrived")
+            return self._offer(read, m, where)
 
         if m.arrived:
             text = self._arrival_text(m, where)
@@ -280,6 +316,10 @@ class Guide:
             if text:
                 return self._speak(read, m, text, m.level, "here", "says where the user is")
 
+        return self._offer(read, m, where)
+
+    def _offer(self, read: Read, m: SignMatch, where: str) -> Decision:
+        """A sign that doesn't guide: offer it if it has content, otherwise note it."""
         if self._has_content(read, m) and not self._is_safety(m) and read.sign_id not in self.asked_signs:
             if self.asked is not None and read.t - self.asked.t <= ASK_TTL:
                 return self._note(read, m, "another question is pending")

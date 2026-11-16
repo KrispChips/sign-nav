@@ -43,7 +43,9 @@ object LiveSession {
     LiveService.start(app)
     frames.clear()
     if (speech == null) speech = SpeechServer(app, SPEECH_PORT)
-    if (voice == null) voice = Voice(app) { text -> sendEvent("speech", mapOf("text" to text)) }
+    if (voice == null) voice = Voice(app) { text, partial, utt ->
+      sendEvent("speech", mapOf("text" to text, "partial" to partial.toString(), "utt" to utt.toString()))
+    }
     speech?.onSpeaking = { on -> voice?.pause(on) }
     if (listen) voice?.start(glassesMic)
     Thread {

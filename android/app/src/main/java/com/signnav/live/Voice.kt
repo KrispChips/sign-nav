@@ -22,7 +22,8 @@ import android.speech.SpeechRecognizer
  *
  * SpeechRecognizer must be driven from the main thread: every call is posted there.
  */
-class Voice(private val context: Context, private val onText: (String) -> Unit) {
+class Voice(private val context: Context,
+            private val onText: (text: String, partial: Boolean, utterance: Int) -> Unit) {
   @Volatile var state = "off"
     private set
   @Volatile var lastHeard = "-"
@@ -35,6 +36,8 @@ class Voice(private val context: Context, private val onText: (String) -> Unit) 
   private var paused = false
   private var listening = false
   private var glassesMic = true
+  private var utterance = 0          // numbers each listening session (partials + final)
+  private var lastPartial = ""
 
   fun start(glassesMic: Boolean) = main.post {
     this.glassesMic = glassesMic
@@ -103,10 +106,12 @@ class Voice(private val context: Context, private val onText: (String) -> Unit) 
       putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
       putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US")
       putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-      putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+      putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)   // the PC acts on early commands
       putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-      putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
+      putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
     }
+    utterance++
+    lastPartial = ""
     runCatching { r.startListening(intent) }
         .onSuccess { listening = true; state = "listening" }
         .onFailure { e ->
@@ -131,7 +136,7 @@ class Voice(private val context: Context, private val onText: (String) -> Unit) 
       if (text.isNotEmpty()) {
         lastHeard = text
         AppLog.i("voice: heard \"$text\"")
-        onText(text)
+        onText(text, false, utterance)
       }
       restart(100)
     }
@@ -160,7 +165,13 @@ class Voice(private val context: Context, private val onText: (String) -> Unit) 
     override fun onRmsChanged(rmsdB: Float) {}
     override fun onBufferReceived(buffer: ByteArray?) {}
     override fun onEndOfSpeech() {}
-    override fun onPartialResults(partialResults: Bundle?) {}
+    override fun onPartialResults(partialResults: Bundle?) {
+      val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+          ?.firstOrNull()?.trim().orEmpty()
+      if (text.isEmpty() || text == lastPartial) return
+      lastPartial = text
+      onText(text, true, utterance)
+    }
     override fun onEvent(eventType: Int, params: Bundle?) {}
   }
 }

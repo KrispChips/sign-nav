@@ -66,6 +66,8 @@ abstract class TcpServer(val port: Int, private val name: String) {
  * http://<phone>:8080/snapshot.jpg the newest frame
  * http://<phone>:8080/             a page showing the stream (check it in a browser)
  */
+private const val STREAM_SEND_BUFFER = 64 * 1024   // bytes, about half a 70%-quality frame
+
 class MjpegServer(private val frames: FrameStore, port: Int = 8080) : TcpServer(port, "mjpeg") {
   override fun handle(client: Socket) {
     val reader = BufferedReader(InputStreamReader(client.getInputStream()))
@@ -77,7 +79,12 @@ class MjpegServer(private val frames: FrameStore, port: Int = 8080) : TcpServer(
     val path = request.split(" ").getOrNull(1) ?: "/"
     val out = client.getOutputStream()
     when {
-      path.startsWith("/frames.mjpg") -> stream(out)
+      path.startsWith("/frames.mjpg") -> {
+        // Small send buffer: on a slow link (a Tailscale relay) a big one fills with frames
+        // that are already old; small, the write blocks and the next frame sent is the newest.
+        runCatching { client.sendBufferSize = STREAM_SEND_BUFFER }
+        stream(out)
+      }
       path.startsWith("/snapshot.jpg") -> {
         val jpeg = frames.latest() ?: frames.next(-1, 5000).first
         if (jpeg == null) return notFound(out, "no frame yet")

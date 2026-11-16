@@ -103,6 +103,11 @@ def main():
     ap.add_argument("--ollama-host", default=None)
     ap.add_argument("--box-thr", type=float, default=0.30)
     ap.add_argument("--ready-q", type=float, default=0.5)
+    ap.add_argument("--patience", type=float, default=0.3,
+                    help="read a sign once its view stopped improving this long (s; was 0.6)")
+    ap.add_argument("--lost-after", type=float, default=0.5,
+                    help="read a sign this long after it left view (s; was 1.5). Lower is sooner, "
+                         "from a slightly farther view: big directories may lose a line")
     ap.add_argument("--no-filter", action="store_true", help="send every track to the VLM (no OCR/CLIP check)")
     ap.add_argument("--no-clip", action="store_true", help="OCR only: no CLIP rescue of symbol-only signs")
     ap.add_argument("--no-distractor-prompts", action="store_true",
@@ -188,11 +193,14 @@ def main():
                   + ", ".join(f"{b.angle:.0f} deg {b.h_star:.0f} px" for b in legibility.bins))
         else:
             print(f"[legibility] {a.legibility} not found: reading each sign at its best view instead")
-    tracker = Tracker(ready_q=a.ready_q, auto_ready=legibility is None)
+    tracker = Tracker(ready_q=a.ready_q, patience=a.patience, lost_after=a.lost_after,
+                      auto_ready=legibility is None)
     heading = Heading()
     speaker = Announcer(enabled=not a.no_tts,
                         remote=PhoneSpeaker(parse_addr(a.speak_to, 9002)) if a.speak_to else None)
     guide, commands_in = None, None
+    from commands import SpeechEvents
+    speech_events = SpeechEvents()
     if a.announce == "goal":
         from guide import Guide, Read
         guide = Guide(a.goal, rule_override=a.rule)
@@ -380,11 +388,14 @@ def main():
         if speaker.remote is not None:   # the user's speech / gestures / button from the phone
             for ev in speaker.remote.drain_events():
                 if guide is None:
+                    if str(ev.get("partial", "")).lower() == "true":
+                        continue
                     glog.write(json.dumps(dict(ev, decision="no goal")) + "\n"); glog.flush()
                     continue
                 if ev["event"] == "speech":
-                    guide_say(guide.hear(ev.get("text", ""), frame.t, overheard=True),
-                              ev.get("text"))
+                    heard = speech_events.text(ev)   # partial results: commands act early
+                    if heard is not None:
+                        guide_say(guide.hear(heard, frame.t, overheard=True), heard)
                 else:
                     from commands import from_gesture
                     guide_say(guide.on_command(from_gesture(ev["event"], ev.get("direction")),

@@ -5,7 +5,10 @@ A track is handed back for reading (once) when:
   - its best quality is excellent (>= great_q), or
   - its best quality is good enough (>= ready_q) and hasn't improved for `patience` seconds
     (you've stopped getting closer, or you're looking away), or
-  - it is lost, and its best quality is at least min_q.
+  - it hasn't been seen for `lost_after` seconds, and its best quality is at least min_q.
+    (The track itself is kept `max_age` seconds, so a sign seen again isn't read twice.)
+The timings were 0.6 s / 1.5 s until 2026-11-16: on a walk replay 40% of spoken signs waited for
+"lost", a median 1.8 s after their best view (felt live as everything being late).
 Tracks need `min_hits` sightings first, to drop one-frame false positives.
 
 If the sign filter rejects a track (call `reject`), it can be handed back again only once
@@ -60,11 +63,12 @@ def _iou(a, b):
 
 
 class Tracker:
-    def __init__(self, ready_q=0.5, great_q=0.85, min_q=0.2, min_hits=2, patience=0.6,
-                 max_age=1.5, iou_thr=0.2, retry_gain=1.3, max_attempts=2, auto_ready=True):
+    def __init__(self, ready_q=0.5, great_q=0.85, min_q=0.2, min_hits=2, patience=0.3,
+                 lost_after=0.5, max_age=1.5, iou_thr=0.2, retry_gain=1.3, max_attempts=2, auto_ready=True):
         self.ready_q, self.great_q, self.min_q = ready_q, great_q, min_q
         self.auto_ready = auto_ready   # False: only track; something else decides when to read
         self.min_hits, self.patience, self.max_age, self.iou_thr = min_hits, patience, max_age, iou_thr
+        self.lost_after = lost_after
         self.retry_gain, self.max_attempts = retry_gain, max_attempts
         self.tracks, self._next_id = [], 1
 
@@ -130,7 +134,7 @@ class Tracker:
         for tr in (self.tracks if self.auto_ready else []):
             if not self._eligible(tr):
                 continue
-            lost = frame.t - tr.last_t > self.max_age
+            lost = frame.t - tr.last_t > self.lost_after
             settled = tr.best_q >= self.ready_q and frame.t - tr.best_t >= self.patience
             if tr.best_q >= self.great_q or settled or (lost and tr.best_q >= self.min_q):
                 ready.append(self._hand_out(tr))

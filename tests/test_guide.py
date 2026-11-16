@@ -41,8 +41,26 @@ def test_own_door_plate_is_arrival_and_stops_guidance(goal, plate):
     d = g.on_read(read(1, 0, (plate, "none"), where=dict(rel=70.0, mount="wall")))
     assert d.kind == "arrival" and d.text.startswith("You've arrived") and "on your right" in d.text
     assert g.done
-    assert g.on_read(read(2, 1, (plate.replace("1", "2"), "left"))).kind == "noted"
+    assert g.on_read(read(2, 1, (plate, "none"))).reason == "already arrived"
     assert g.hear("what was that", 2).text == d.text
+
+
+def test_after_arrival_other_signs_are_offered_again():
+    g = Guide("014-190")
+    g.on_read(read(1, 0, ("014-190", "none")))
+    d = g.on_read(read(2, 5, ("Cafeteria", "left"), ("Library", "right")))
+    assert d.kind == "asked"
+    assert g.on_read(read(3, 30, ("014-150", "none"))).reason == "door plate"
+    assert g.on_read(read(4, 31, ("EXIT", "right"))).reason == "safety sign"
+
+
+def test_stop_silences_signs_even_after_arrival():
+    g = Guide("014-190")
+    g.on_read(read(1, 0, ("014-190", "none")))
+    g.hear("stop guiding", 1)
+    d = g.on_read(read(2, 5, ("Cafeteria", "left"), ("Library", "right")))
+    assert d.kind == "noted" and d.reason == "guidance stopped"
+    assert g.hear("read it", 6).kind == "read"      # asking still works
 
 
 @pytest.mark.parametrize("goal,plate,setup", [
@@ -162,15 +180,17 @@ def test_one_question_at_a_time_and_expiry():
 def test_spoken_instruction_takes_priority_over_question():
     g = Guide("A140")
     g.on_read(read(1, 0, ("Cafeteria", "left"), ("Library", "right")))
-    assert g.on_read(read(2, 1, ("A121 - A159", "right"))).kind == "spoken"
-    assert g.hear("read it", 2).kind == "repeat"     # the question is gone
+    assert g.on_read(read(2, 6, ("A121 - A159", "right"))).kind == "spoken"
+    r = g.hear("read it", 7)                         # the question is gone: the newest sign
+    assert r.kind == "read" and r.sign_id == 2 and "Cafeteria" not in r.text
 
 
 def test_saying_no_drops_the_question():
     g = Guide("A140")
     g.on_read(read(1, 0, ("Cafeteria", "left"), ("Library", "right")))
     assert g.hear("no", 1).text == "Okay."
-    assert g.hear("read it", 2).kind == "nothing"
+    assert g.hear("yes", 2).kind == "nothing"
+    assert g.hear("read it", 3).kind == "read"       # asking outright still reads it
 
 
 def test_read_it_a_little_late_still_works():
@@ -213,10 +233,43 @@ def test_direction_change_is_said_again():
 def test_repeat_command_repeats_current_instruction():
     g = Guide("014-190")
     d = g.on_read(read(1, 0, ("014-150 to 014-199", "left")))
-    for words in ("what was that", "repeat", "read it"):
+    for words in ("what was that", "repeat"):
         r = g.hear(words, 2)
         assert r.kind == "repeat" and r.text == d.text
     assert Guide("A140").hear("repeat", 0).text == "Nothing to read yet."
+    assert Guide("A140").hear("read it", 0).text == "Nothing to read yet."
+
+
+# ---------------------------------------------------------------- "read it" reads the newest sign
+
+@pytest.mark.parametrize("entries,reason", [
+    ([("EXIT", "right")], "safety sign"),
+    ([("014-150", "none")], "door plate"),
+    ([("14", "left"), ("20", "left"), ("22", "left")], "building directory"),
+])
+def test_read_it_reads_a_sign_that_was_not_spoken(entries, reason):
+    g = Guide("A140" if reason != "building directory" else "Registrar")
+    d = g.on_read(read(5, 10, *entries))
+    assert d.kind == "noted" and d.text is None
+    r = g.on_command(commands.from_gesture("button"), 12)
+    assert r.kind == "read" and r.sign_id == 5 and entries[0][0] in r.text
+
+
+def test_read_it_reads_signs_seen_together_newest_first():
+    g = Guide("A140")
+    g.on_read(read(1, 0, ("Fire Exit", "left")))
+    g.on_read(read(2, 10, ("EXIT", "right")))
+    g.on_read(read(3, 11, ("014-150", "none")))
+    r = g.hear("read it", 12)
+    assert "014-150" in r.text and "EXIT" in r.text and "Fire" not in r.text
+    assert r.text.index("014-150") < r.text.index("EXIT")
+
+
+def test_read_it_does_not_read_an_old_sign():
+    g = Guide("A140")
+    g.on_read(read(1, 0, ("EXIT", "right")))
+    r = g.hear("read it", 60)
+    assert r.kind == "nothing" and "last few seconds" in r.text
 
 
 # ---------------------------------------------------------------- the user's own knowledge
@@ -286,6 +339,29 @@ def test_new_note_can_raise_disagreement_again():
 ])
 def test_command_parsing(words, kind):
     assert commands.parse(words).kind == kind
+
+
+@pytest.mark.parametrize("words", [
+    "There's a sign in front of me can you read it", "can you read it", "Could you read that?",
+    "what does that sign say", "what's on the sign", "is there a sign here",
+    "okay read it", "read it to me", "can you tell me what it says",
+])
+def test_natural_read_requests(words):
+    assert commands.parse(words).kind == "read"
+
+
+@pytest.mark.parametrize("words", [
+    "I read it yesterday", "she read the news", "did you read that book", "the sign is broken",
+])
+def test_talk_about_reading_is_not_a_request(words):
+    assert commands.parse(words).kind != "read"
+
+
+def test_overheard_natural_request_reads_the_sign():
+    g = Guide("A140")
+    g.on_read(read(1, 60, ("EXIT", "right")))
+    r = g.hear("There's a sign in front of me can you read it", 66, overheard=True)
+    assert r.kind == "read" and "EXIT" in r.text
 
 
 def test_unrecognised_speech_is_not_guessed():
@@ -480,3 +556,29 @@ def test_choice_window_expires():
 
 def test_no_choice_without_a_disagreement():
     assert Guide("A140").hear("let's go right", 5, overheard=True).kind == "nothing"
+
+
+# ---------------------------------------------------------------- partial speech results
+
+def _ev(text, utt, partial):
+    return {"event": "speech", "text": text, "utt": str(utt), "partial": str(partial).lower()}
+
+
+def test_command_in_a_partial_acts_at_once_and_final_is_dropped():
+    s = commands.SpeechEvents()
+    assert s.text(_ev("can you", 1, True)) is None
+    assert s.text(_ev("can you read it", 1, True)) == "can you read it"
+    assert s.text(_ev("can you read it please", 1, True)) is None      # acted already
+    assert s.text(_ev("can you read it please", 1, False)) is None     # the final too
+    assert s.text(_ev("read it", 2, False)) == "read it"               # next utterance
+
+
+def test_notes_and_answers_wait_for_the_final_result():
+    s = commands.SpeechEvents()
+    for partial in ("no", "no I usually", "yes"):
+        assert s.text(_ev(partial, 3, True)) is None
+    assert s.text(_ev("no I usually go left", 3, False)) == "no I usually go left"
+
+
+def test_events_from_an_older_app_pass_through():
+    assert commands.SpeechEvents().text({"event": "speech", "text": "read it"}) == "read it"

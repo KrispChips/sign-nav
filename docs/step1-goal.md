@@ -107,7 +107,7 @@ Each OCR-confirmed sign read gets exactly one decision:
 | situation | decision | example output |
 |---|---|---|
 | sign names the goal, with an arrow | **spoken** | "014-190: to your left." |
-| the goal's own door plate (no arrow) | **arrival**: spoken, guidance stops | "You've arrived: 014-190, on your right." |
+| the goal's own door plate (no arrow) | **arrival**: spoken, guidance stops; later signs are asked / noted as below ("stop guiding" silences them) | "You've arrived: 014-190, on your right." |
 | range / building / wing / floor containing the goal, with an arrow | **spoken** | "Rooms A121 to A159, to your right. That includes A140." |
 | lift or stairs, goal on another known floor | **spoken** | "Lift, to your left. Room 1200 is on floor 12." |
 | matching entries point different ways | **spoken** | "Sign unclear for A140: one arrow says left, one says right." |
@@ -140,7 +140,7 @@ button stay as extra ways to send the same commands. One command set, three inpu
 
 | command (examples of what the user says) | effect |
 |---|---|
-| "read it", "what does it say", "yes" (to "Tap to hear it") | read the pending / last sign |
+| "read it", "can you read it", "what does that sign say", "yes" (to "Want to hear it?") | read the pending sign, else the newest sign(s) read in the last 20 s, spoken or not |
 | "what was that", "repeat" | repeat the current instruction |
 | "I usually go left here", "the lab is on the north side", "nothing" | add to the user's context |
 | "stop guiding" | end the goal (setting a goal by voice stays a later step) |
@@ -162,8 +162,10 @@ buttons, capture button). Fallback: a "Read it" button in the phone app.
 
 Behaviour on the PC:
 - with a question pending: read the stored sign text (instant; it was already read);
-- with no question pending: repeat the current instruction;
-- otherwise: a short "Nothing to read" (or silence).
+- with no question pending: read the newest sign read in the last 20 s (with any read within
+  4 s of it, up to 3), even one that was only noted (added 2026-11-16: noted room plates and
+  directories were unreachable before);
+- otherwise: "I haven't read a sign in the last few seconds." ("repeat" repeats the instruction).
 
 Protocol: the existing speech connection (`<phone>:9002`, PC <- -> phone) becomes two-way;
 the phone sends JSON lines such as `{"event": "select", "t": <unix s>}` (also `"capture"`,

@@ -141,7 +141,7 @@ class MainActivity : ComponentActivity() {
   }
 
   private fun applySettings() {
-    LiveSession.frames.maxFps = mjpegFps.text.toString().toDoubleOrNull()?.coerceIn(1.0, 30.0) ?: 10.0
+    LiveSession.frames.maxFps = mjpegFps.text.toString().toDoubleOrNull()?.coerceIn(1.0, 30.0) ?: 6.0
     LiveSession.frames.jpegQuality = jpegQuality.text.toString().toIntOrNull()?.coerceIn(30, 95) ?: 70
   }
 
@@ -245,7 +245,7 @@ class MainActivity : ComponentActivity() {
     label("Glasses stream fps (2, 7, 15, 24, 30)")
     streamFps = number("24", "24")
     label("Frames sent to the PC per second")
-    mjpegFps = number("10", "10")
+    mjpegFps = number("6", "6")
     label("JPEG quality (30-95)")
     jpegQuality = number("70", "70")
     button("Apply rate/quality (while running)") { applySettings() }

@@ -12,7 +12,7 @@ import java.io.ByteArrayOutputStream
  * one replaces the old (the PC always wants the newest view, never a backlog).
  */
 class FrameStore {
-  @Volatile var maxFps = 10.0
+  @Volatile var maxFps = 6.0   // the PC reads ~5/s (main.py --fps)
   @Volatile var jpegQuality = 70
 
   private val lock = Object()
