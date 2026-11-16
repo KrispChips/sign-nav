@@ -71,6 +71,60 @@ def _legibility_label(m, d, model):
     return f"{h} {d.action.replace('_', ' ')}"
 
 
+GOAL_REASK_S = 30.0   # no answer to "Where would you like to go?" for this long: ask again
+
+
+def ask_goal(speaker, typed, glog, chat):
+    """Ask where the user wants to go and confirm it (goal_intake.GoalIntake): by voice on the
+    phone when connected, else typed on the PC (`typed`: queue of lines, None = stdin closed).
+    Returns the finished GoalIntake (.goal, or None when the user wants every sign read)."""
+    from goal_intake import GoalIntake
+    intake = GoalIntake()
+    phone = speaker.remote
+    if phone is not None and typed is None and not phone.connected.is_set():
+        print("[goal] waiting for the phone, then asking where to go ...", flush=True)
+        phone.connected.wait()
+    if phone is None:
+        print("[goal] type where the user wants to go (a room number, a name, or both)", flush=True)
+
+    def say(text):
+        speaker.say(text, dedupe=False)
+        chat.guide(0.0, None, text, "goal")
+
+    say(intake.start())
+    asked = time.time()
+    while not intake.done:
+        heard = []
+        if phone is not None:
+            for ev in phone.drain_events():
+                if ev["event"] == "speech" and str(ev.get("partial", "")).lower() != "true":
+                    heard.append(str(ev.get("text", "")))
+        while typed is not None and not typed.empty():
+            line = typed.get()
+            if line is None and phone is None:     # nobody left to answer
+                print("[goal] input closed before a goal was given: reading every sign")
+                intake.done, intake.no_goal = True, True
+                return intake
+            if line is not None:
+                heard.append(line)
+        for h in heard:
+            reply = intake.hear(h)
+            glog.write(json.dumps(dict(stage="goal", heard=h, said=reply,
+                                       goal=intake.goal.__dict__ if intake.goal else None))
+                       + "\n"); glog.flush()
+            chat.guide(0.0, h, None, "goal")
+            if reply:
+                say(reply)
+            asked = time.time()
+        if not intake.done and time.time() - asked > GOAL_REASK_S:
+            say(intake.again())
+            asked = time.time()
+        time.sleep(0.1)
+    if intake.goal is not None:
+        print(f"[goal] {intake.goal.words()} (said: {intake.goal.said!r})", flush=True)
+    return intake
+
+
 def main():
     # Signs carry any script (Chinese, Tamil, ...): never crash printing them to a console or
     # a log file in a narrow Windows codepage.
@@ -141,19 +195,19 @@ def main():
                     help="context kept around each sign crop, in crop heights per side (default "
                          "0.06). Experimental: 0.5 cost 5 goals on SiGNgapore E4, since "
                          "neighbouring signs' arrows get pulled in")
-    ap.add_argument("--goal", help="room or place to guide to (any numbering: 014-190, A140, "
-                                   "C2.15, 1200, a name); only what helps reach it is spoken")
+    ap.add_argument("--goal", help="skip asking: room or place to guide to (any numbering: "
+                                   "014-190, A140, C2.15, 1200, a name). Without it, once "
+                                   "everything is loaded the user is asked where they want to go")
     ap.add_argument("--rule", help="optional building numbering override (config/buildings/<name>)")
     ap.add_argument("--announce", choices=("goal", "all"), default=None,
-                    help="goal: guidance only (default with --goal); all: read every sign")
+                    help="goal (default): guidance only, asking for the goal unless --goal; "
+                         "all: read every sign, no goal")
     ap.add_argument("--commands", action="store_true",
                     help="type what the user would say on the PC (\"read it\", \"repeat\", "
                          "\"I usually go left\", ...), one line each")
     a = ap.parse_args()
     if a.announce is None:
-        a.announce = "goal" if a.goal else "all"
-    if a.announce == "goal" and not a.goal:
-        ap.error("--announce goal needs --goal")
+        a.announce = "goal"
 
     if a.crop_context is not None:
         import rectify
@@ -201,19 +255,17 @@ def main():
     guide, commands_in = None, None
     from commands import SpeechEvents
     speech_events = SpeechEvents()
-    if a.announce == "goal":
-        from guide import Guide, Read
-        guide = Guide(a.goal, rule_override=a.rule)
-        print(f"[guide] goal {guide.target.describe()} (rule {guide.rule.name})")
-    if a.commands:
-        commands_in = queue.Queue()
+    if a.commands or (a.announce == "goal" and not a.goal and speaker.remote is None):
+        commands_in = queue.Queue()      # typed on the PC: what the user would say
 
         def _stdin():
             for line in sys.stdin:
                 if line.strip():
                     commands_in.put(line.strip())
+            commands_in.put(None)        # stdin closed
         threading.Thread(target=_stdin, daemon=True).start()
-        print("[guide] type what the user says, one line each (\"read it\", \"repeat\", ...)")
+        if a.commands:
+            print("[guide] type what the user says, one line each (\"read it\", \"repeat\", ...)")
     watcher = None if a.no_intersections else IntersectionWatcher(
         DepthEstimator(resolve_model(a.depth_model), long_side=a.depth_long_side),
         PlaceTracker(hall_min=a.hall_min), eye_height=a.eye_height,
@@ -233,6 +285,21 @@ def main():
     chat = ChatLog()
     video = VideoOut(a.out_video, a.fps) if a.out_video else None
     flash_until, flash = -1.0, None
+
+    # Everything is loaded: ask where the user wants to go, then start the camera loop.
+    names = ()
+    if a.announce == "goal" and not a.goal:
+        intake = ask_goal(speaker, commands_in, glog, chat)
+        if intake.goal is None:
+            a.announce = "all"
+        else:
+            a.goal, names = intake.goal.text, intake.goal.aliases
+    if a.announce == "goal":
+        from guide import Guide, Read
+        guide = Guide(a.goal, rule_override=a.rule, names=names)
+        print(f"[guide] goal {guide.target.describe()} (rule {guide.rule.name})")
+    else:
+        print("[guide] no goal: reading every sign")
 
     def guide_say(d, heard=None):
         """Speak, log and show a guide decision that isn't about one sign read."""
@@ -383,7 +450,7 @@ def main():
             handle_read(fut, pending.pop(fut), frame.t)
         while commands_in is not None and not commands_in.empty():
             heard = commands_in.get()
-            if guide is not None:
+            if heard is not None and guide is not None:
                 guide_say(guide.hear(heard, frame.t), heard)
         if speaker.remote is not None:   # the user's speech / gestures / button from the phone
             for ev in speaker.remote.drain_events():

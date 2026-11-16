@@ -103,7 +103,7 @@ def cmd_read(a):
             os.remove(reads)
         cmd = [sys.executable, "main.py", "--source", os.path.join(scen, "rgb.mp4"),
                "--hfov", f"{hfov_of(scen):.1f}", "--fps", str(a.fps), "--no-intersections",
-               "--no-tts", "--debug-dir", out] + a.main_args
+               "--no-tts", "--announce", "all", "--debug-dir", out] + a.main_args
         print(f"[read] E{a.env}/{name} ...", flush=True)
         with open(os.path.join(out, "run.txt"), "w", encoding="utf-8", errors="replace") as log:
             r = subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT,

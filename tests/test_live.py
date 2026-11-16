@@ -146,7 +146,7 @@ def test_main_live_against_fake_phone(monkeypatch, tmp_path, corridor_video, cap
     monkeypatch.setattr(sys, "argv", [
         "main.py", "--source", f"http://127.0.0.1:{ports[0]}/frames.mjpg", "--no-reconnect",
         "--speak-to", f"127.0.0.1:{ports[1]}", "--imu-from", f"127.0.0.1:{ports[2]}",
-        "--fps", "10", "--hfov", "70", "--no-filter", "--no-legibility",
+        "--fps", "10", "--hfov", "70", "--no-filter", "--no-legibility", "--announce", "all",
         "--debug-dir", str(tmp_path / "debug")])
     try:
         main_mod.main()
@@ -182,3 +182,41 @@ def test_input_events_come_back_on_the_speech_link():
     finally:
         sp.close()
         stop_server(srv)
+
+
+def test_main_asks_for_the_goal_by_voice(monkeypatch, tmp_path, corridor_video, capsys):
+    """With no --goal, main.py loads everything, asks "Where would you like to go?" through the
+    phone, confirms what it heard, and only then starts guiding (and reading frames)."""
+    from test_pipeline import _stub_models
+    _stub_models(monkeypatch)
+    ports = [free_port() for _ in range(3)]
+    fake_phone.SpeechHandler.spoken = []
+    servers = fake_phone.serve(str(corridor_video), host="127.0.0.1", http_port=ports[0],
+                               speech_port=ports[1], imu_port=ports[2], fps=10, loop=False)
+    said = lambda: [t for _, t, _ in fake_phone.SpeechHandler.spoken]   # noqa: E731
+
+    def user():
+        assert wait_for(lambda: "Where would you like to go?" in said(), 20)
+        fake_phone.SpeechHandler.send({"event": "speech", "text": "Dr Tan's office, room 214",
+                                       "partial": "false", "utt": "1"})
+        assert wait_for(lambda: any("Is that right?" in t for t in said()), 10)
+        fake_phone.SpeechHandler.send({"event": "speech", "text": "yes", "partial": "false",
+                                       "utt": "2"})
+    th = threading.Thread(target=user, daemon=True)
+    th.start()
+    import main as main_mod
+    monkeypatch.setattr(sys, "argv", [
+        "main.py", "--source", f"http://127.0.0.1:{ports[0]}/frames.mjpg", "--no-reconnect",
+        "--speak-to", f"127.0.0.1:{ports[1]}", "--imu-from", f"127.0.0.1:{ports[2]}",
+        "--fps", "10", "--hfov", "70", "--no-filter", "--no-legibility", "--no-intersections",
+        "--debug-dir", str(tmp_path / "debug")])
+    try:
+        main_mod.main()
+        th.join(5)
+        assert "Room 214, Dr Tan's office. Is that right?" in said()
+        assert wait_for(lambda: any(t.startswith("Guiding to 214, Dr Tan's office.")
+                                    for t in said()))
+        assert "[guide] goal room '214'" in capsys.readouterr().out
+    finally:
+        for s in servers:
+            s.shutdown()

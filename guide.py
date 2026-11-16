@@ -127,11 +127,12 @@ class Guide:
     rule: Optional[BuildingRule] = None
     rule_override: Optional[str] = None
     context: Context = field(default_factory=Context)
+    names: tuple[str, ...] = ()   # what else the user called it ("Dr Tan's office"), as aliases
 
     def __post_init__(self):
         if self.rule is None:
             self.rule = rule_for_goal(self.goal, self.rule_override)
-        self.target = parse_target(self.goal, self.rule)
+        self.target = parse_target(self.goal, self.rule, aliases=tuple(self.names))
         self.current: Optional[Instruction] = None
         self.asked: Optional[_Asked] = None
         self.asked_signs: set[int] = set()
@@ -150,7 +151,8 @@ class Guide:
 
     def start(self, t: float) -> Decision:
         self.question_t = t
-        return Decision("question", f"Guiding to {self._goal_words()}. Do you know anything about "
+        goal = ", ".join([self._goal_words()] + [n for n in self.names if n != self.goal])
+        return Decision("question", f"Guiding to {goal}. Do you know anything about "
                         "the way, like which side it's on, or a route you usually take?", t)
 
     def expecting_note(self, t: float) -> bool:

@@ -22,7 +22,13 @@ inbound firewall rules.
 | user input | same `tcp <phone>:9002` link, phone → PC | one JSON line per input: `{"event": "speech", "text": "read it", "t": <unix s>, "partial": "true"|"false", "utt": "<n>"}` (voice: partial results while the user talks and the final one after a pause, same `utt`; a command in a partial (read / repeat / stop) is acted on at once and the rest of that utterance ignored), `{"event": "button"}` (the app's **Read it** button), `{"event": "select"}`, `{"event": "capture", "direction": "short_press"}`, `{"event": "nav", "direction": "left"}` (glasses gestures, DAT Inputs). Unknown events are ignored. |
 | head yaw | `tcp <phone>:9003`, phone → PC | JSON lines ~30/s: `{"yaw_deg": <deg, + = turning right>, "t": <unix s>}` |
 
-User input (with `main.py --goal`): voice is recognised on the phone (Android speech
+Start-up: once everything is loaded (and the phone is connected), `main.py` asks "Where would
+you like to go?". The user says a room number, a name ("Radiology", "Dr Tan's office") or both;
+it is said back ("Room 214, Dr Tan's office. Is that right?") and guidance starts after "yes"
+("no" asks again; "just read the signs" reads every sign, no goal). `--goal 214` skips the
+question; `--announce all` reads every sign without asking.
+
+User input: voice is recognised on the phone (Android speech
 recognition, on-device when available, through the glasses' microphones over Bluetooth if
 "Use the glasses' microphone" is ticked) and only the text is sent. Listening pauses while
 the phone speaks. The PC decides what it means (`commands.py`, `guide.py`): "read it" /

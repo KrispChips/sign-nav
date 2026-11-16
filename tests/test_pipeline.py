@@ -133,7 +133,8 @@ def _stub_models(monkeypatch):
             return []
     monkeypatch.setitem(sys.modules, "detector",
                         types.SimpleNamespace(DISTRACTORS=(), SignDetector=FakeDetector))
-    monkeypatch.setitem(sys.modules, "vlm", types.SimpleNamespace(SignReader=lambda *a, **k: None))
+    monkeypatch.setitem(sys.modules, "vlm", types.SimpleNamespace(
+        SignReader=lambda *a, **k: types.SimpleNamespace(warm_up=lambda: None)))
 
 
 @pytest.mark.parametrize("extra", [[], ["--no-depth-thread"], ["--depth-fps", "10"]])
@@ -144,6 +145,7 @@ def test_main_announces_hallways(monkeypatch, tmp_path, synthetic_video, extra, 
     out = tmp_path / "debug"
     monkeypatch.setattr(sys, "argv", ["main.py", "--source", str(synthetic_video), "--hfov", "70",
                                       "--no-tts", "--no-filter", "--no-legibility",
+                                      "--announce", "all",   # no goal question at start
                                       "--debug-dir", str(out),
                                       "--out-video", str(tmp_path / "a.mp4")] + extra)
     main_mod.main()
