@@ -9,6 +9,9 @@ Prompt versions (compare them with `python vlm_eval.py`):
           arrow error on signs whose entries point different ways.
   v5      the user's rewrite: short and plain; symbols named as places (taxi included);
           up-escalator / down-escalator as ways to a destination; "from": text|symbol.
+  v6      the user's v4-based rewrite: v4's arrow rules and glyphs, symbols as places (taxi
+          included) with "from", levels kept in the text, escalator / stairs / lift icons are
+          not directions, and three worked examples.
   v4      v2 plus: each destination once, in English (multilingual signs repeat it in Malay,
           Chinese, Tamil), and pictograms named by the place they mark, never described.
           v2's extra "invented" entries were almost all such translations and icon
@@ -101,7 +104,60 @@ English only; skip other languages. Copy text exactly; skip what you can't read.
 If nothing is legible, return {"entries": []}.
 Return only JSON: {"entries": [{"text": "...", "from": "text|symbol", "arrow": "..."}]}"""
 
-PROMPTS = {"v1": PROMPT, "v2": PROMPT_V2, "v3": PROMPT_V3, "v4": PROMPT_V4, "v5": PROMPT_V5}
+PROMPT_V6 = """You are reading a sign for a blind pedestrian. The image is a cropped, perspective-corrected sign.
+Return ONLY JSON in this form:
+{"entries": [{"text": "...", "from": "text|symbol", "arrow": "left|right|up|down|up-left|up-right|down-left|down-right|none"}]}
+Arrow directions, as drawn:
+  ← left    → right    ↑ up    ↓ down
+  ↖ up-left    ↗ up-right    ↙ down-left    ↘ down-right
+Rules:
+- One entry per destination: written text (a place name or room number), or a symbol that
+  stands for a place (toilet, taxi, lift, exit, wheelchair access, information, ...). Name a
+  symbol by its place, e.g. "Taxi", never by the drawing; skip decorative icons and logos.
+  "from" says whether the entry came from text or from a symbol.
+- "arrow" is the arrow that points the way to THAT entry. One arrow often serves several lines
+  (a block of destinations next to one arrow, or a row with the arrow at its end): give each of
+  those lines that arrow. Look at which side of the text the arrow is on and which row it is in.
+- A level written beside a destination ("Food Court @ L3", "Pharmacy B1") is part of that
+  destination: keep it in the text, and the entry still takes its arrow.
+- An escalator, stairs or lift icon next to a destination shows how to change level; it is not
+  the direction. If the entry has an arrow, give that arrow.
+- Use "none" only when no arrow belongs to the entry: a name on a door, "you are here", or a
+  level marker that names THIS floor (e.g. a lone "B3" or "L2" panel).
+- Never invent an arrow, and never drop one: if an arrow belongs to the entry, report it.
+- Each destination once, in English: if the sign repeats it in other languages, give only the
+  English. Skip text that is only in another language.
+- Copy text exactly. Never guess text you cannot read. If nothing is legible, return {"entries": []}.
+
+Examples (signs described in words; read the real image the same way):
+
+Sign 1: two rows, each with its own arrow at the right end, and a level panel on the far right.
+  CITY LIBRARY @ L4    [escalator icon]  ↑   | L1
+  BUS INTERCHANGE      [stairs icon]     →   |
+{"entries": [
+  {"text": "CITY LIBRARY @ L4", "from": "text", "arrow": "up"},
+  {"text": "BUS INTERCHANGE", "from": "text", "arrow": "right"},
+  {"text": "L1", "from": "text", "arrow": "none"}]}
+
+Sign 2: one arrow on the left serves a block of three lines; a symbol row below has its own arrow.
+  ↖   Lecture Theatres 1-4
+      Seminar Rooms 201-215
+      Student Services
+  [toilet icon] [wheelchair icon]   ↘
+{"entries": [
+  {"text": "Lecture Theatres 1-4", "from": "text", "arrow": "up-left"},
+  {"text": "Seminar Rooms 201-215", "from": "text", "arrow": "up-left"},
+  {"text": "Student Services", "from": "text", "arrow": "up-left"},
+  {"text": "Toilets", "from": "symbol", "arrow": "down-right"},
+  {"text": "Wheelchair access", "from": "symbol", "arrow": "down-right"}]}
+
+Sign 3: a door plate, with the name repeated in another language.
+  Room 3.14  Radiology
+  放射科
+{"entries": [{"text": "Room 3.14 Radiology", "from": "text", "arrow": "none"}]}"""
+
+PROMPTS = {"v1": PROMPT, "v2": PROMPT_V2, "v3": PROMPT_V3, "v4": PROMPT_V4, "v5": PROMPT_V5,
+           "v6": PROMPT_V6}
 DEFAULT_PROMPT = "v4"     # chosen with vlm_eval.py, see the module docstring
 ARROWS = {"left", "right", "up", "down", "up-left", "up-right", "down-left", "down-right", "none"}
 # v5 may answer "the way is an escalator / stairs": kept as arrow up/down plus "via", so
