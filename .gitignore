@@ -16,3 +16,10 @@ debug_signgapore/
 notebooks/samples/*
 !notebooks/samples/.gitkeep
 .ipynb_checkpoints/
+
+# experiment output and local scratch (kept on disk, not in git)
+compare_*.txt
+debug_signgapore_*.txt
+vlm_eval_v*
+plate_timing/
+tests/fixtures/
