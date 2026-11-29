@@ -164,6 +164,13 @@ def main():
                          "from a slightly farther view: big directories may lose a line")
     ap.add_argument("--no-filter", action="store_true", help="send every track to the VLM (no OCR/CLIP check)")
     ap.add_argument("--no-clip", action="store_true", help="OCR only: no CLIP rescue of symbol-only signs")
+    ap.add_argument("--no-fast-plates", action="store_true",
+                    help="send simple door plates to Gemma too (default: plain OCR reads them, "
+                         "plates.py)")
+    ap.add_argument("--plate-views", type=int, default=2,
+                    help="views in a row whose OCR must agree on a plate's room number")
+    ap.add_argument("--plate-ocr-max", type=int, default=4,
+                    help="signs OCR'd per frame for the plate check (~10 ms each)")
     ap.add_argument("--no-distractor-prompts", action="store_true",
                     help="detector prompt without distractor phrases (to compare recall)")
     ap.add_argument("--ocr-min-chars", type=int, default=2, help="letters/digits needed to keep a crop")
@@ -230,6 +237,13 @@ def main():
         sign_filter = SignFilter(OcrCheck(a.ocr_min_conf, a.ocr_min_chars),
                                  None if a.no_clip else ClipCheck(margin=a.clip_margin,
                                                                   device=detector.device))
+    plate_reader = None
+    if not a.no_fast_plates:
+        from plates import PlateReader
+        from signfilter import ocr_engine as _ocr_engine
+        plate_reader = PlateReader(views=a.plate_views)
+        plate_engine = sign_filter.ocr.engine if sign_filter else _ocr_engine()
+        plate_stats = dict(plate_views_ocrd=0, plates_read_by_ocr=0, plate_ocr_ms=0.0)
     reader = SignReader(a.model, a.ollama_host, think=a.think,
                         **({"prompt": a.prompt} if a.prompt else {}))
     reader.warm_up()
@@ -324,22 +338,27 @@ def main():
             return
         print(f"[vlm] track {tr.id}: read in {time.time() - job['sent']:.1f} s "
               f"({len(entries)} entries)", flush=True)
-        mount = mounting(info["theta"], info["frontality"])
-        rel = heading.relative(tr.last_theta, tr.last_yaw)   # where it is NOW-ish
-        sentence = describe(entries, rel, mount)
-        confirmed, outcome, decision = True, None, None
+        confirmed, outcome = True, None
         if legibility is not None:
             # Same check as the simulation: the returned printed text must be backed by OCR on
             # the same view. Unconfirmed reads aren't spoken; the trigger raises this sign's
             # threshold and reads again closer (or gives up after two).
             confirmed = cross_check(entries, ocr_text)
             outcome = triggers[tr.id].read_result(confirmed).action
+        deliver(tr, t, entries, info, ocr_text, raw, "vlm", confirmed, outcome)
+
+    def deliver(tr, t, entries, info, ocr_text, raw, source, confirmed=True, outcome=None):
+        """A sign's read (Gemma's, or plain OCR's for a door plate) -> guide, speech, logs."""
+        mount = mounting(info["theta"], info["frontality"])
+        rel = heading.relative(tr.last_theta, tr.last_yaw)   # where it is NOW-ish
+        sentence = describe(entries, rel, mount)
+        decision = None
         if guide is not None and confirmed and entries:
             decision = guide.on_read(Read(tr.id, entries, t, rel, mount, ocr_text or None,
                                           heading.value))
             sentence = decision.text
         said = sentence if confirmed else None
-        log.write(json.dumps(dict(track=tr.id, t=t, entries=entries, raw=raw,
+        log.write(json.dumps(dict(track=tr.id, t=t, source=source, entries=entries, raw=raw,
                                   mount=mount, rel=rel, q=tr.best_q, info=info,
                                   attempt=tr.attempts, confirmed=confirmed, outcome=outcome,
                                   said=said, goal=a.goal,
@@ -375,6 +394,32 @@ def main():
                                               "sent": time.time()}
         cv2.imwrite(os.path.join(a.debug_dir, f"track{tr.id:04d}.jpg"), crop)
         chat.sign_pending(tr, t, check["reason"] if check else None)
+
+    def read_plates(frame):
+        """OCR the current view of signs in sight (not already with Gemma); a simple door plate
+        whose room number agrees on --plate-views views is read here and never sent to Gemma
+        (plates.py)."""
+        cands = [tr for tr in tracker.tracks if tr.last_t == frame.t and tr.hits >= 2
+                 and not tr.submitted and tr.id not in plate_reader.done]
+        cands.sort(key=lambda tr: -tr.best_q)
+        for tr in cands[:a.plate_ocr_max]:
+            t0 = time.perf_counter()
+            r = plate_engine(tr.last_crop, use_det=True, use_cls=False, use_rec=True)
+            plate_stats["plate_ocr_ms"] += 1000 * (time.perf_counter() - t0)
+            plate_stats["plate_views_ocrd"] += 1
+            lines = list(zip(r.txts or (), r.scores or ()))
+            plate = plate_reader.update(tr.id, lines, truncated=bool(tr.last_info["truncated"]))
+            if plate is None:
+                continue
+            plate_stats["plates_read_by_ocr"] += 1
+            tr.submitted, tr.plate_read = True, True     # the tracker won't hand it to Gemma
+            print(f"[plate] track {tr.id}: {plate.room}"
+                  + (f" ({', '.join(plate.names)})" if plate.names else "") + " read by OCR",
+                  flush=True)
+            cv2.imwrite(os.path.join(a.debug_dir, f"track{tr.id:04d}.jpg"), tr.last_crop)
+            chat.sign_pending(tr, frame.t, "door plate, read by OCR")
+            deliver(tr, frame.t, plate.entries, tr.last_info, plate.text, plate.text, "ocr-plate")
+        plate_reader.forget({tr.id for tr in tracker.tracks})
 
     def handle_depth(f, head, res, said):
         """Log, speak and show one depth result (main thread only)."""
@@ -431,10 +476,12 @@ def main():
         dets = detector(frame.image)
         for tr in tracker.update(frame, dets):
             submit(tr, frame.t)
+        if plate_reader is not None:
+            read_plates(frame)
         if legibility is not None:
             for tr in tracker.tracks:
-                if tr.last_t != frame.t:          # not seen in this frame
-                    continue
+                if tr.last_t != frame.t or getattr(tr, "plate_read", False):
+                    continue                      # not seen in this frame / plate read by OCR
                 m = measure(tr.last_crop, tr.last_info, legibility_engine)
                 trig = triggers.setdefault(tr.id, ReadTrigger(legibility))
                 d = trig.update(m)
@@ -512,7 +559,8 @@ def main():
     if video:
         video.close()
     summary = dict(boxes_dropped_by_distractor_label=detector.dropped, sent_to_vlm=sent_to_vlm,
-                   **({f"filter_{k}": v for k, v in sign_filter.stats.items()} if sign_filter else {}))
+                   **({f"filter_{k}": v for k, v in sign_filter.stats.items()} if sign_filter else {}),
+                   **({k: round(v, 1) for k, v in plate_stats.items()} if plate_reader else {}))
     with open(os.path.join(a.debug_dir, "summary.json"), "w") as f:
         json.dump(summary, f, indent=1)
     print("[summary] " + "  ".join(f"{k}={v}" for k, v in summary.items()))
