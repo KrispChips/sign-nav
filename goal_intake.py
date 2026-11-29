@@ -1,7 +1,8 @@
 """Asking the user where they want to go, at start-up (before any sign is read).
 
 The user may say a room number ("room 214", "014-190"), what they're after ("Radiology",
-"Dr Tan's office", "the toilets"), or both ("Dr Tan's office, room 214"). We say back what we
+"Dr Tan's office", "the toilets"), or both ("Dr Tan's office, room 214"). Numbers may be
+spoken ("two fourteen", "twenty eighty", "oh one four dash one ninety": spoken_numbers.py). We say back what we
 heard and ask "Is that right?", because a misheard room number would guide them to the wrong
 door; "yes" sets the goal, "no" asks again, and a new destination replaces the old one.
 "Nowhere" / "just read the signs" means no goal: every sign is read.
@@ -20,6 +21,7 @@ from typing import Optional
 
 import commands
 from roomid import goal_shape
+from spoken_numbers import spoken_to_digits
 
 QUESTION = "Where would you like to go?"
 
@@ -77,7 +79,7 @@ def parse_goal(text: str) -> Optional[Goal]:
     """What the user said -> Goal, or None if there's no destination in it."""
     said = str(text).strip()
     t = _TRAIL.sub("", _LEAD.sub("", said.strip(" ,.!?"))).strip(" ,.!?")
-    t = _ARTICLE.sub("", t).strip()
+    t = spoken_to_digits(_ARTICLE.sub("", t).strip())   # "two fourteen" -> "214"
     if not t:
         return None
     room, rest = None, t
