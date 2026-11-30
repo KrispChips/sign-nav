@@ -17,6 +17,7 @@ import re
 import time
 
 import cv2
+import numpy as np
 
 POSITIVE_PROMPTS = (
     "a restroom sign with a pictogram",
@@ -70,16 +71,51 @@ def elongated_tiles(crop, max_aspect=2.0, overlap=0.25, max_tiles=8):
     return [crop[:, s:s + size] if w >= h else crop[s:s + size, :] for s in starts]
 
 
+def tile_offsets(crop, **kw):
+    """(dx, dy) of each tile `elongated_tiles(crop, **kw)` returns, in the same order."""
+    tiles = elongated_tiles(crop, **kw)
+    if len(tiles) == 1:
+        return [(0, 0)]
+    h, w = crop.shape[:2]
+    long_ = max(h, w)
+    size = (tiles[0].shape[1] if w >= h else tiles[0].shape[0])
+    n = len(tiles)
+    starts = [round(i * (long_ - size) / max(1, n - 1)) for i in range(n)]
+    return [(s, 0) if w >= h else (0, s) for s in starts]
+
+
+def _xyxy(poly, dx=0, dy=0):
+    p = np.asarray(poly, dtype=float)
+    return [p[:, 0].min() + dx, p[:, 1].min() + dy, p[:, 0].max() + dx, p[:, 1].max() + dy]
+
+
+def ocr_lines(engine, crop):
+    """[(text, conf, box, chars)] for a crop: box = [x0, y0, x1, y1] in crop pixels, chars =
+    [(char, box)] (RapidOCR's single-character boxes; the arrow finder uses them to tell
+    letters from arrows). Long banners are read in tiles, as OcrCheck does; overlapping tiles
+    may repeat a line. Costs about the same as a plain call."""
+    out = []
+    for tile, (dx, dy) in zip(elongated_tiles(crop), tile_offsets(crop)):
+        r = engine(tile, use_det=True, use_cls=False, use_rec=True,
+                   return_word_box=True, return_single_char_box=True)
+        n = len(r.txts or ())
+        boxes = r.boxes if r.boxes is not None else [None] * n
+        words = getattr(r, "word_results", None) or [()] * n
+        for t, c, b, ws in zip(r.txts or (), r.scores or (), boxes, words):
+            chars = [(w[0], _xyxy(w[2], dx, dy)) for w in ws or () if len(w) > 2 and w[2] is not None]
+            out.append((t, float(c), None if b is None else _xyxy(b, dx, dy), chars))
+    return out
+
+
 class OcrCheck:
     def __init__(self, min_conf=0.6, min_chars=2, side_len=OCR_SIDE_LEN, engine=None):
         self.engine = engine or ocr_engine(side_len)
         self.min_conf, self.min_chars = min_conf, min_chars
+        self.last_lines = []      # [(text, conf, box)] of the last call, for the arrow finder
 
     def __call__(self, crop):
-        lines = []
-        for tile in elongated_tiles(crop):
-            r = self.engine(tile, use_det=True, use_cls=False, use_rec=True)
-            lines += list(zip(r.txts or (), r.scores or ()))
+        self.last_lines = ocr_lines(self.engine, crop)
+        lines = [(t, c) for t, c, *_ in self.last_lines]
         n = sum(len(re.findall(r"[0-9A-Za-z]", t)) for t, c in lines if c >= self.min_conf)
         text = " | ".join(f"{t} ({c:.2f})" for t, c in lines)
         return n >= self.min_chars, n, text
