@@ -216,6 +216,30 @@ def _windows(w, h):
     return out
 
 
+def sign_region(gray, lines, ref):
+    """Where the sign is in the crop (live crops include wall around it): the smallest solid
+    region (either polarity) holding all the OCR text, i.e. the sign's panel; when there is
+    none (the panel is the whole crop, or blends into the wall), the text lines' hull plus
+    TEXT_MARGIN_X / TEXT_MARGIN_Y line heights."""
+    hull = _union([b for *_, b, _ in lines])
+    H, W = gray.shape[:2]
+    tol = 0.5 * ref
+    _, bw = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
+    best = None
+    for mask in (bw, 255 - bw):
+        _, _, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+        for x, y, w, h, _ in stats[1:]:
+            if (x <= hull[0] + tol and y <= hull[1] + tol and x + w >= hull[2] - tol
+                    and y + h >= hull[3] - tol and w * h < 0.9 * W * H):
+                if best is None or w * h < best[2] * best[3]:
+                    best = (x, y, w, h)
+    if best is not None:
+        x, y, w, h = best
+        return (float(x), float(y), float(x + w), float(y + h))
+    return (hull[0] - TEXT_MARGIN_X * ref, hull[1] - TEXT_MARGIN_Y * ref,
+            hull[2] + TEXT_MARGIN_X * ref, hull[3] + TEXT_MARGIN_Y * ref)
+
+
 def candidates(crop_bgr, ocr_lines):
     """(box, source) proposals for the classifier."""
     h, w = crop_bgr.shape[:2]
@@ -228,11 +252,8 @@ def candidates(crop_bgr, ocr_lines):
     chars = [c for *_, cs in lines for c in cs]
     shapes = [b for b in shapes if not _is_letter(b, chars)]
     if heights:
-        x0 = min(b[0] for *_, b, _ in lines) - TEXT_MARGIN_X * ref
-        x1 = max(b[2] for *_, b, _ in lines) + TEXT_MARGIN_X * ref
-        y0 = min(b[1] for *_, b, _ in lines) - TEXT_MARGIN_Y * ref
-        y1 = max(b[3] for *_, b, _ in lines) + TEXT_MARGIN_Y * ref
-        shapes = [b for b in shapes if b[0] >= x0 and b[2] <= x1 and b[1] >= y0 and b[3] <= y1]
+        region = sign_region(gray, lines, ref)
+        shapes = [b for b in shapes if _inside(b, region)]
     shapes.sort(key=lambda b: abs(np.log(max(1.0, max(b[2] - b[0], b[3] - b[1])) / ref)))
     out = [(b, "shape") for b in shapes[:MAX_CANDIDATES]]
     for text, _, b, _ in lines:
@@ -295,3 +316,408 @@ def find(crop_bgr, ocr_lines, clf: ArrowClassifier, keep_unsure=True):
                            float(p[clf.no_arrow]), src,
                            {c: round(float(v), 3) for c, v in zip(clf.classes, p)}))
     return suppress(found)
+
+
+# ---------------------------------------------------------------- pairing (phase 3)
+# Which entry does each arrow serve? The rules sign-sim draws its labels by (its
+# docs/phase2-plan.md, "Pairing rules"), applied to the read sign: each Gemma entry is located
+# by its words among OCR's, then
+#   row rule    an arrow beside the entry, at either end of its row, no other text between
+#   block rule  an arrow beside a stack of aligned lines serves every line of the stack
+#   symbols     (pictograms named as places, no OCR text): the sign's one direction, if all
+#               its confident arrows agree; otherwise Gemma's arrow stands
+# then a policy decides whose arrow is used (decide()).
+
+UNCLEAR = "unclear"         # entry arrow: an arrow serves it, but its direction isn't sure
+ROW_OVERLAP = 0.5           # vertical overlap / the smaller height, for the row rule
+END_FRACTION = 0.2          # an arrow inside the entry's box (OCR read "<- Lobby" as one
+                            # word) counts as at that end when it is in the outer 20%
+BLOCK_ALIGN = 0.6           # x line height: block lines' left (or right) edges agree within this
+BLOCK_GAP = 1.5             # x line height: largest vertical gap between lines of a block
+BLOCK_REACH = 0.5           # x line height: the arrow's centre within the block's span +- this
+
+
+ICON_SIZE = (0.4, 2.5)      # x OCR line height: pictogram size
+ICON_TEXT_GAP = 0.6         # x OCR line height: icons this close beside a text line belong to it
+ICON_ROW_GAP = 1.5          # x OCR line height: icons closer than this side by side = one row
+SEP_LONG, SEP_THIN = 2.0, 0.2   # dividers: >= 2 line heights long, <= 0.2 thick
+
+
+@dataclass
+class Layout:
+    """What else is on the sign besides text and arrows (from the image)."""
+    icons: list = field(default_factory=list)      # rows of pictograms (boxes)
+    vseps: list = field(default_factory=list)      # vertical dividers (overhead board segments)
+    hseps: list = field(default_factory=list)      # horizontal rules
+
+
+def layout(crop_bgr, ocr_lines, arrows=()):
+    """Icon rows and dividers: shapes that are neither text (inside an OCR line box) nor a
+    found arrow, near the text."""
+    lines = _line_boxes(ocr_lines)
+    heights = [b[3] - b[1] for _, _, b, _ in lines if b[3] > b[1]]
+    if not heights:
+        return Layout()
+    ref = float(np.median(heights))
+    gray = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2GRAY) if crop_bgr.ndim == 3 else crop_bgr
+    boxes = _components(gray, 0, 1e9)
+    region = sign_region(gray, lines, ref)
+    lay, icons = Layout(), []
+    for b in boxes:
+        w, h = b[2] - b[0], b[3] - b[1]
+        if not _inside(b, region):
+            continue
+        if h >= SEP_LONG * ref and w <= SEP_THIN * ref:
+            lay.vseps.append(b)
+        elif w >= SEP_LONG * ref and h <= SEP_THIN * ref:
+            lay.hseps.append(b)
+        elif ICON_SIZE[0] * ref <= max(w, h) <= ICON_SIZE[1] * ref and max(w, h) <= MAX_ASPECT * max(1, min(w, h)):
+            if any(_iou_contain(b, lb)[1] >= 0.5 for *_, lb, _ in lines):
+                continue                                   # text
+            if any(_iou_contain(b, a.box)[1] >= 0.3 for a in arrows):
+                continue                                   # an arrow (or part of one)
+            icons.append(b)
+    # drop shapes nested in another (an icon's inner parts, both polarities), then rows
+    icons = [b for b in icons if not any(o != b and _inside(b, o) for o in icons)]
+    rows = []
+    for b in sorted(icons):
+        for r in rows:
+            ov = min(r[3], b[3]) - max(r[1], b[1])
+            if ov >= 0.5 * min(r[3] - r[1], b[3] - b[1]) and b[0] - r[2] <= ICON_ROW_GAP * ref:
+                rows[rows.index(r)] = _union([r, b])
+                break
+        else:
+            rows.append(b)
+    # an icon group right beside a text line, in its row, belongs to that line (the toilet
+    # icon of "Toilets", an escalator icon between text and arrow): not a row of symbols
+    def beside_text(r):
+        for *_, lb, _ in lines:
+            ov = min(r[3], lb[3]) - max(r[1], lb[1])
+            if ov >= 0.5 * min(r[3] - r[1], lb[3] - lb[1]) and max(lb[0] - r[2], r[0] - lb[2]) <= ICON_TEXT_GAP * ref:
+                return True
+        return False
+    lay.icons = sorted((r for r in rows if not beside_text(r)), key=lambda r: (r[1], r[0]))
+    return lay
+
+
+@dataclass
+class Word:
+    tokens: list            # uppercase alphanumeric tokens (legibility.trigger._words)
+    box: tuple
+    line: int
+
+
+@dataclass
+class Pair:
+    box: Optional[tuple]    # the entry's text on the sign (None: not located)
+    arrow: Optional[Arrow]  # the arrow serving it (None: none found)
+    rule: Optional[str]     # "row" / "block" / "only-direction"
+
+
+def _tokens(text):
+    from legibility.trigger import _words
+    return _words(text)
+
+
+def _same(a, b):
+    from rapidfuzz import fuzz
+    from legibility.trigger import OCR_AGREE
+    return a == b or (len(a) >= 3 and len(b) >= 3 and fuzz.ratio(a, b) >= OCR_AGREE)
+
+
+def _union(boxes):
+    return (min(b[0] for b in boxes), min(b[1] for b in boxes),
+            max(b[2] for b in boxes), max(b[3] for b in boxes))
+
+
+def ocr_words(ocr_lines) -> list:
+    """OCR lines -> words with boxes: from the single-character boxes when OCR gave them
+    (letters and digits only, so an arrow OCR read into the word stays out), else the line
+    box split by character position."""
+    out = []
+    for i, (text, _, box, chars) in enumerate(_line_boxes(ocr_lines)):
+        words = text.split()
+        if chars and len(chars) == sum(len(w) for w in words):
+            k = 0
+            for w in words:
+                cs = chars[k:k + len(w)]
+                k += len(w)
+                keep = [c for c in cs if c[0].isalnum()] or cs
+                out.append(Word(_tokens(w), _union([tuple(c[1]) for c in keep]), i))
+        else:
+            n, pos = max(1, len(text)), 0
+            x0, y0, x1, y1 = box
+            for w in words:
+                s = text.index(w, pos)
+                pos = s + len(w)
+                out.append(Word(_tokens(w), (x0 + (x1 - x0) * s / n, y0, x0 + (x1 - x0) * pos / n, y1), i))
+    return [w for w in out if w.tokens]
+
+
+def entry_box(text, words):
+    """Where an entry's text is: the OCR line matching most of its words (plus the next lines
+    when the entry wraps), as the union of the matching words. None if under half match."""
+    want = _tokens(text)
+    if not want or not words:
+        return None
+    lines = {}
+    for w in words:
+        lines.setdefault(w.line, []).append(w)
+
+    def match(ws, todo):
+        got, used = [], set()
+        for t in todo:
+            for j, w in enumerate(ws):
+                if j not in used and any(_same(t, o) for o in w.tokens):
+                    got.append((t, w))
+                    used.add(j)
+                    break
+        return got
+
+    scored = sorted(((len(match(ws, want)), -i, i) for i, ws in lines.items()), reverse=True)
+    if not scored or scored[0][0] == 0:
+        return None
+    anchor = scored[0][2]
+    got = match(lines[anchor], want)
+    ab = _union([w.box for _, w in got])
+    h = ab[3] - ab[1]
+    left = list(want)
+    for t, _ in got:
+        left.remove(t)
+    for i, ws in sorted(lines.items(), key=lambda kv: abs(_union([w.box for w in kv[1]])[1] - ab[1])):
+        if i == anchor or not left:
+            continue
+        lb = _union([w.box for w in ws])
+        gap = max(lb[1] - ab[3], ab[1] - lb[3])
+        if gap > h or min(lb[2], ab[2]) - max(lb[0], ab[0]) < -h:     # not the next line
+            continue
+        more = match(ws, left)
+        for t, _ in more:
+            left.remove(t)
+        got += more
+    if len(got) < len(want) / 2:
+        return None
+    return _union([w.box for _, w in got])
+
+
+def _inside(b, outer):
+    return b[0] >= outer[0] - 1 and b[2] <= outer[2] + 1 and b[1] >= outer[1] - 1 and b[3] <= outer[3] + 1
+
+
+def _between(words, x0, x1, y0, y1, vseps=()):
+    """Some OCR word's centre, or a vertical divider, lies horizontally between x0..x1 within
+    the band y0..y1."""
+    for b in [w.box for w in words] + list(vseps):
+        cx = (b[0] + b[2]) / 2
+        ov = min(b[3], y1) - max(b[1], y0)
+        if x0 < cx < x1 and ov >= 0.5 * min(b[3] - b[1], y1 - y0):
+            return True
+    return False
+
+
+def _side(a, box):
+    """('left' | 'right', gap) if arrow a is at that end of box (beside it, or merged into its
+    outer END_FRACTION); else (None, None)."""
+    w = box[2] - box[0]
+    acx = (a.box[0] + a.box[2]) / 2
+    if acx < box[0] + END_FRACTION * w:
+        return "left", max(0.0, box[0] - a.box[2])
+    if acx > box[2] - END_FRACTION * w:
+        return "right", max(0.0, a.box[0] - box[2])
+    return None, None
+
+
+def _blockers(words, a, own):
+    """OCR words that can stand between an arrow and its text: not the arrow itself (OCR
+    often reads it as a character) and not inside the text's own box(es)."""
+    return [w for w in words if _iou_contain(w.box, a.box)[1] < 0.5
+            and not any(_inside(w.box, b) for b in own)]
+
+
+def _row_arrow(box, arrows, words, vseps=()):
+    best = None
+    for a in arrows:
+        ah, bh = a.box[3] - a.box[1], box[3] - box[1]
+        ov = min(box[3], a.box[3]) - max(box[1], a.box[1])
+        if ov < ROW_OVERLAP * min(ah, bh):
+            continue
+        side, gap = _side(a, box)
+        if side is None:
+            continue
+        x0, x1 = (a.box[2], box[0]) if side == "left" else (box[2], a.box[0])
+        y0, y1 = max(box[1], a.box[1]), min(box[3], a.box[3])
+        if _between(_blockers(words, a, [box]), x0, x1, y0, y1, vseps):
+            continue
+        if best is None or gap < best[0]:
+            best = (gap, a)
+    return best[1] if best else None
+
+
+def _block(i, boxes, h, hseps=()):
+    """Boxes (entries' text, icon rows) stacked with boxes[i], left- or right-aligned with it,
+    not across a horizontal rule: the larger stack."""
+    best = [i]
+    for edge in (0, 2):
+        members, grown = {i}, True
+        while grown:
+            grown = False
+            y0 = min(boxes[k][1] for k in members)
+            y1 = max(boxes[k][3] for k in members)
+            for j, b in enumerate(boxes):
+                if j in members or b is None:
+                    continue
+                gap = max(b[1] - y1, y0 - b[3])
+                lo, hi = (y1, b[1]) if b[1] >= y1 else (b[3], y0)
+                ruled = any(lo <= (r[1] + r[3]) / 2 <= hi and min(r[2], b[2]) > max(r[0], b[0])
+                            for r in hseps)
+                if abs(b[edge] - boxes[i][edge]) <= BLOCK_ALIGN * h and gap <= BLOCK_GAP * h and not ruled:
+                    members.add(j)
+                    grown = True
+        if len(members) > len(best):
+            best = sorted(members)
+    return best
+
+
+def _block_arrow(i, boxes, arrows, words, h, lay):
+    members = _block(i, boxes, h, lay.hseps)
+    if len(members) < 2:
+        return None
+    own = [boxes[k] for k in members]
+    span = _union(own)
+    box = boxes[i]
+    best = None
+    for a in arrows:
+        acy = (a.box[1] + a.box[3]) / 2
+        if not span[1] - BLOCK_REACH * h <= acy <= span[3] + BLOCK_REACH * h:
+            continue
+        if a.box[2] <= span[0] + END_FRACTION * h:
+            x0, x1 = a.box[2], span[0]
+        elif a.box[0] >= span[2] - END_FRACTION * h:
+            x0, x1 = span[2], a.box[0]
+        else:
+            continue
+        if _between(_blockers(words, a, own), x0, x1, span[1], span[3], lay.vseps):
+            continue
+        d = abs(acy - (box[1] + box[3]) / 2)
+        if best is None or d < best[0]:
+            best = (d, a)
+    return best[1] if best else None
+
+
+def _icon_row_for(i, entries, boxes, icons):
+    """The icon row a symbol entry sits in: the one nearest the text entry Gemma read just
+    before it (else just after it); the only one if there is one."""
+    if len(icons) <= 1:
+        return 0 if icons else None
+    for order in (range(i - 1, -1, -1), range(i + 1, len(entries))):
+        for j in order:
+            if entries[j].get("from") != "symbol" and boxes[j] is not None:
+                b = boxes[j]
+                cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+                return min(range(len(icons)), key=lambda k: abs((icons[k][1] + icons[k][3]) / 2 - cy)
+                           + 0.25 * abs((icons[k][0] + icons[k][2]) / 2 - cx))
+    return None
+
+
+def pair(entries, ocr_lines, arrows, lay: Optional[Layout] = None) -> list:
+    """One Pair per entry: where it is on the sign and which found arrow (if any) serves it.
+    `lay` (layout()) adds icon rows (where symbol entries are; lines of a block too) and
+    dividers (an arrow doesn't serve text across one)."""
+    lay = lay or Layout()
+    words = ocr_words(ocr_lines)
+    text_boxes = [None if e.get("from") == "symbol" else entry_box(e.get("text", ""), words)
+                  for e in entries]
+    hs = [b[3] - b[1] for b in text_boxes if b is not None]
+    h = float(np.median(hs)) if hs else 0.0
+    boxes = list(text_boxes)
+    for i, e in enumerate(entries):
+        if e.get("from") == "symbol":
+            k = _icon_row_for(i, entries, text_boxes, lay.icons)
+            boxes[i] = None if k is None else tuple(lay.icons[k])
+    # icon rows nobody claimed still make blocks whole
+    extra = [tuple(r) for r in lay.icons if tuple(r) not in boxes]
+    all_boxes = boxes + extra
+    confident = [a for a in arrows if a.status == ARROW]
+    out = []
+    for i, (e, box) in enumerate(zip(entries, boxes)):
+        if box is None:
+            if e.get("from") == "symbol" and len({a.direction for a in confident}) == 1:
+                out.append(Pair(None, max(confident, key=lambda a: a.prob), "only-direction"))
+            else:
+                out.append(Pair(None, None, None))
+            continue
+        a = _row_arrow(box, arrows, words, lay.vseps)
+        if a is not None:
+            out.append(Pair(box, a, "row"))
+            continue
+        a = _block_arrow(i, all_boxes, arrows, words, h, lay) if h else None
+        out.append(Pair(box, a, "block" if a is not None else None))
+    return out
+
+
+# ---------------------------------------------------------------- policy
+
+UNSURE_POLICIES = ("gemma", "unclear")
+AGREE_DEG = 45
+_ANGLE = {"up": 0, "up-right": 45, "right": 90, "down-right": 135, "down": 180,
+          "down-left": 225, "left": 270, "up-left": 315}
+
+
+def angle_between(a, b):
+    """Degrees between two arrow directions (None if either isn't one)."""
+    if a not in _ANGLE or b not in _ANGLE:
+        return None
+    d = abs(_ANGLE[a] - _ANGLE[b]) % 360
+    return min(d, 360 - d)
+
+
+def decide(entry, p: Pair, unsure="gemma", override_none=False, agree_deg=AGREE_DEG):
+    """Whose arrow (spec 2.4), plus what an UNSURE arrow does (`unsure`):
+      Gemma: a direction, paired confident arrow  -> the classifier's  ("classifier")
+      Gemma: a direction, paired UNSURE arrow     -> Gemma's ("gemma-unsure") or "unclear"
+      Gemma: a direction, no arrow paired          -> Gemma's ("gemma")
+      Gemma: none, confident arrow by the row rule -> the classifier's only with override_none
+      Gemma: none, otherwise                       -> none (door plates sit beside other arrows)
+    With agree_deg (default 45; None = off, the spec's table as written), the classifier's
+    direction replaces Gemma's only within that many degrees of it. A bigger disagreement is
+    a conflict, handled like an UNSURE arrow ("conflict" / "unclear"): on sign-sim dev signs
+    the classifier's fixes of Gemma's typical error (a diagonal read as one of its parts) are
+    all 45 deg away, while most arrows paired with the wrong entry are 90-180 deg away.
+    "unclear" is not "none": "none" means the place is HERE (a door plate), which must never
+    come from an arrow we couldn't read."""
+    if unsure not in UNSURE_POLICIES:
+        raise ValueError(f"unsure policy must be one of {UNSURE_POLICIES}")
+    g = entry.get("arrow", "none")
+    out = dict(entry, arrow_gemma=g, arrow_source="gemma", arrow_rule=p.rule)
+    a = p.arrow
+    if a is None:
+        return out
+    out["arrow_prob"] = round(a.prob, 3)
+    out["arrow_found"] = a.direction
+    if g != "none":
+        d = angle_between(g, a.direction)
+        conflict = agree_deg is not None and d is not None and d > agree_deg
+        if a.status == ARROW and not conflict:
+            out.update(arrow=a.direction, arrow_source="classifier")
+        elif unsure == "unclear":
+            out.update(arrow=UNCLEAR, arrow_source="unclear" if a.status != ARROW else "conflict-unclear")
+        else:
+            out["arrow_source"] = "gemma-unsure" if a.status != ARROW else "conflict-gemma"
+    elif override_none and p.rule == "row" and a.status == ARROW:
+        out.update(arrow=a.direction, arrow_source="classifier-none-override")
+    return out
+
+
+def apply_found(entries, ocr_lines, arrows, lay=None, unsure="gemma", override_none=False,
+                agree_deg=AGREE_DEG):
+    """Entries with the arrow decided per entry (arrow_gemma, arrow_source, ... added)."""
+    return [decide(e, p, unsure, override_none, agree_deg)
+            for e, p in zip(entries, pair(entries, ocr_lines, arrows, lay))]
+
+
+def apply(crop_bgr, entries, ocr_lines, clf: ArrowClassifier, unsure="gemma", override_none=False,
+          agree_deg=AGREE_DEG):
+    """Find the sign's arrows and re-decide each entry's arrow -> (entries, arrows found)."""
+    found = find(crop_bgr, ocr_lines, clf)
+    lay = layout(crop_bgr, ocr_lines, found)
+    return apply_found(entries, ocr_lines, found, lay, unsure, override_none, agree_deg), found
