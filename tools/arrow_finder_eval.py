@@ -72,7 +72,7 @@ def label_files(paths):
     for p in paths:
         if os.path.isdir(p):
             out += sorted(f for f in glob.glob(os.path.join(p, "**", "*.json"), recursive=True)
-                          if os.path.basename(f)[:1].isdigit())
+                          if os.path.basename(f) != "index.json")
         else:
             out.append(p)
     return out

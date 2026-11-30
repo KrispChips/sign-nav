@@ -119,13 +119,33 @@ def cmd_read(a):
 
 # ---------------------------------------------------------------- score
 
-def load_reads(path: str) -> list[dict]:
+ARROW_VIEWS = ("as-read", "gemma", "keep-gemma")
+
+
+def arrow_view(entries, view):
+    """Entries as one policy would have them, from a run with the arrow classifier on
+    (main.py --arrow-model, --arrow-unsure unclear), whose entries keep Gemma's own arrow:
+      as-read     what the run said ("unclear" stays unclear)
+      gemma       Gemma alone (Gemma's own arrow; the classifier ignored)
+      keep-gemma  --arrow-unsure gemma: an unclear arrow is Gemma's again"""
+    if view == "as-read":
+        return entries
+    out = []
+    for e in entries:
+        g = e.get("arrow_gemma")
+        if g is not None and (view == "gemma" or e.get("arrow") == "unclear"):
+            e = dict(e, arrow=g)
+        out.append(e)
+    return out
+
+
+def load_reads(path: str, view: str = "as-read") -> list[dict]:
     """Confirmed reads, the last per track (the closest look), in time order."""
     by_track = {}
     for line in open(path, encoding="utf-8"):
         r = json.loads(line)
         if r.get("entries") and r.get("confirmed", True):
-            by_track[r["track"]] = r
+            by_track[r["track"]] = dict(r, entries=arrow_view(r["entries"], view))
     return sorted(by_track.values(), key=lambda r: r["t"])
 
 
@@ -169,10 +189,11 @@ def cmd_score(a):
         gt = json.load(open(gt_path, encoding="utf-8"))
         out = os.path.join(a.out, f"E{a.env}", name)
         reads_path = os.path.join(out, "reads.jsonl")
-        reads = load_reads(reads_path) if os.path.exists(reads_path) else None
+        reads = load_reads(reads_path, a.arrows) if os.path.exists(reads_path) else None
         pred = parsing_pred(reads) if reads is not None else None
         if pred is not None:
-            json.dump(pred, open(os.path.join(out, "parsing.json"), "w", encoding="utf-8"), indent=1)
+            tag = "" if a.arrows == "as-read" else f"_{a.arrows}"
+            json.dump(pred, open(os.path.join(out, f"parsing{tag}.json"), "w", encoding="utf-8"), indent=1)
         for goal in sorted(goals):
             gt_dir = gt_place = None
             for sign in gt:
@@ -203,7 +224,7 @@ def cmd_score(a):
                              official_place=pred_place, official=pred_dir,
                              guide_entry=(m.entry.raw if m else None), guide=our_dir))
     pct = lambda k, n: f"{k}/{n} = {100 * k / n:.1f}%" if n else f"{k}/0"
-    print(f"E{a.env} sign parsing, {len(goals)} mission goals")
+    print(f"E{a.env} sign parsing, {len(goals)} mission goals, arrows: {a.arrows}")
     print(f"  official metric (their matching): {pct(off_ok, off_n)}")
     print(f"  guide (our matching):             {pct(g_ok, g_n)}   goal not found on our reads: {missed_goal}")
     if no_reads:
@@ -211,7 +232,7 @@ def cmd_score(a):
     print("  label -> ours (count):")
     for (gt_dir, ours), k in sorted(confusion.items(), key=lambda x: -x[1])[:25]:
         print(f"    {gt_dir:18} -> {ours:18} {k}{'  ok' if gt_dir == ours else ''}")
-    path = os.path.join(a.out, f"E{a.env}", "score.json")
+    path = os.path.join(a.out, f"E{a.env}", "score.json" if a.arrows == "as-read" else f"score_{a.arrows}.json")
     json.dump(dict(official=[off_ok, off_n], guide=[g_ok, g_n], rows=rows),
               open(path, "w", encoding="utf-8"), indent=1)
     print(f"  per pair: {path}")
@@ -231,6 +252,10 @@ def main():
             p.add_argument("--only", nargs="*", help="scenario names, e.g. S0 S3")
             p.add_argument("--main-args", nargs=argparse.REMAINDER, default=[],
                            help="extra main.py options (last), e.g. --main-args --crop-context 0.5")
+        else:
+            p.add_argument("--arrows", choices=ARROW_VIEWS, default="as-read",
+                           help="score reads from an --arrow-model run as: as read; Gemma alone; "
+                                "unsure arrows back to Gemma's (--arrow-unsure gemma)")
     a = ap.parse_args()
     {"read": cmd_read, "score": cmd_score}[a.cmd](a)
 
