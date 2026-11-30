@@ -167,6 +167,9 @@ def main():
                     help="sign-sim arrow classifier (.onnx, its .json beside it): finds the arrows on "
                          "each read sign and re-decides each entry's arrow (arrows.py); 'auto' = "
                          "$SIGN_NAV_ARROW_MODEL or ../sign-sim. Off by default (spec section 4)")
+    ap.add_argument("--arrow-detector", default=None,
+                    help="with --arrow-model: find arrows with sign-sim's detector (.onnx + .json; "
+                         "'auto' = $SIGN_NAV_ARROW_DETECTOR or ../sign-sim) instead of the shape rules")
     ap.add_argument("--arrow-unsure", choices=["gemma", "unclear"], default="gemma",
                     help="an entry's arrow found but not sure (or >--arrow-agree-deg from Gemma's): "
                          "keep Gemma's arrow, or say the arrow is unclear")
@@ -261,7 +264,7 @@ def main():
         plate_reader = PlateReader(views=a.plate_views)
         plate_engine = sign_filter.ocr.engine if sign_filter else _ocr_engine()
         plate_stats = dict(plate_views_ocrd=0, plates_read_by_ocr=0, plate_ocr_ms=0.0)
-    arrow_clf = arrow_engine = rechecker = None
+    arrow_clf = arrow_engine = rechecker = arrow_det = None
     agree_deg = None if a.arrow_agree_deg < 0 else a.arrow_agree_deg
     if a.arrow_model:
         import arrows
@@ -269,6 +272,12 @@ def main():
         if not path:
             ap.error("--arrow-model auto: no model found ($SIGN_NAV_ARROW_MODEL or ../sign-sim)")
         arrow_clf = arrows.ArrowClassifier(path)
+        if a.arrow_detector:
+            dpath = arrows.default_detector_path() if a.arrow_detector == "auto" else a.arrow_detector
+            if not dpath:
+                ap.error("--arrow-detector auto: no detector found ($SIGN_NAV_ARROW_DETECTOR or ../sign-sim)")
+            arrow_det = arrows.ArrowDetector(dpath)
+            print(f"[arrows] finder: {arrow_det.name} (detector)")
         arrow_engine = sign_filter.ocr.engine if sign_filter else None
         arrow_stats = dict(arrow_signs=0, arrow_entries_changed=0, arrow_entries_unclear=0,
                            arrow_ms=0.0, arrow_rechecks=0, arrow_recheck_upgrades=0,
@@ -398,7 +407,7 @@ def main():
             lines = ocr_lines(arrow_engine, job["crop"])
         new, found = arrows.apply(job["crop"], entries, lines, arrow_clf, a.arrow_unsure,
                                   a.arrow_override_none,
-                                  agree_deg)
+                                  agree_deg, arrow_det)
         ms = 1000 * (time.perf_counter() - t0)
         changed = [e for e in new if e["arrow"] != e["arrow_gemma"]]
         arrow_stats["arrow_signs"] += 1
@@ -450,7 +459,7 @@ def main():
         lines = ocr_lines(arrow_engine, tr.last_crop)
         if rechecker.wants_finder(tid):
             new, found = arrows.apply(tr.last_crop, rechecker.gemma_entries(tid), lines, arrow_clf,
-                                      a.arrow_unsure, a.arrow_override_none, agree_deg)
+                                      a.arrow_unsure, a.arrow_override_none, agree_deg, arrow_det)
             changed, entries = rechecker.update(tid, new, h)
             ms = 1000 * (time.perf_counter() - t0)
             arrow_stats["arrow_rechecks"] += 1
@@ -487,7 +496,7 @@ def main():
             return
         t0 = time.perf_counter()
         new, found = arrows.apply(job["crop"], entries, job["ocr_lines"], arrow_clf, a.arrow_unsure,
-                                  a.arrow_override_none, agree_deg)
+                                  a.arrow_override_none, agree_deg, arrow_det)
         changed, final = rechecker.resolve(tr.id, new)
         ms = 1000 * (time.perf_counter() - t0)
         print(f"[vlm] track {tr.id}: asked again, read in {time.time() - job['sent']:.1f} s; "

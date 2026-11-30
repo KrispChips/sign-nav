@@ -53,7 +53,7 @@ def outcome(arrow, truth):
 
 
 def evaluate(files, clf, ocr="rapid", which="found", mode="diag-straight", unsure="gemma",
-             override_none=False, agree_deg=arrows.AGREE_DEG):
+             override_none=False, agree_deg=arrows.AGREE_DEG, detector=None):
     engine = None
     if ocr == "rapid":
         from signfilter import ocr_engine, ocr_lines
@@ -69,7 +69,7 @@ def evaluate(files, clf, ocr="rapid", which="found", mode="diag-straight", unsur
             found = [arrows.Arrow(tuple(a["box"]), arrows.ARROW, a["direction"], 1.0, 0.0, "label")
                      for a in lab["arrows"]]
         else:
-            found = arrows.find(img, lines, clf)
+            found = arrows.find(img, lines, clf, detector=detector)
         truth = lab["entries"]
         read = gemma(truth, mode)
         pairs = arrows.pair(read, lines, found, arrows.layout(img, lines, found))
@@ -127,6 +127,7 @@ def main(argv=None):
     ap.add_argument("--gemma", choices=["truth", "diag-straight", "scrambled"], default="diag-straight")
     ap.add_argument("--unsure", choices=arrows.UNSURE_POLICIES, default="gemma")
     ap.add_argument("--override-none", action="store_true")
+    ap.add_argument("--detector", help="finder v2: sign-sim arrow detector .onnx ('auto': see arrows.py)")
     ap.add_argument("--agree-deg", type=float, default=arrows.AGREE_DEG,
                     help="classifier replaces Gemma only within this angle; -1 = always (spec as written)")
     ap.add_argument("--out")
@@ -134,7 +135,10 @@ def main(argv=None):
     a = ap.parse_args(argv)
     clf = arrows.ArrowClassifier(a.model) if a.arrows == "found" else None
     agree = None if a.agree_deg < 0 else a.agree_deg
-    rows = evaluate(label_files(a.paths), clf, a.ocr, a.arrows, a.gemma, a.unsure, a.override_none, agree)
+    det = None
+    if a.detector:
+        det = arrows.ArrowDetector(arrows.default_detector_path() if a.detector == "auto" else a.detector)
+    rows = evaluate(label_files(a.paths), clf, a.ocr, a.arrows, a.gemma, a.unsure, a.override_none, agree, det)
     print(f"OCR {a.ocr}, arrows {a.arrows}, Gemma {a.gemma}, unsure -> {a.unsure}, "
           f"override none {a.override_none}, agree within {agree}\n")
     print(report(rows))

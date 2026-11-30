@@ -184,6 +184,7 @@ def main(argv=None):
     ap.add_argument("--out", default="vlm_eval_results.json")
     ap.add_argument("--arrow-model", help="also score with the arrow classifier ('auto': see arrows.py)")
     ap.add_argument("--arrow-unsure", choices=["gemma", "unclear"], default="gemma")
+    ap.add_argument("--arrow-detector", help="finder v2 ('auto': see arrows.py)")
     ap.add_argument("--arrow-agree-deg", type=float, default=45.0, help="-1: classifier always wins")
     ap.add_argument("--arrow-override-none", action="store_true")
     a = ap.parse_args(argv)
@@ -192,6 +193,10 @@ def main(argv=None):
         import arrows
         from signfilter import ocr_lines
         clf = arrows.ArrowClassifier(arrows.default_model_path() if a.arrow_model == "auto" else a.arrow_model)
+        det = None
+        if a.arrow_detector:
+            det = arrows.ArrowDetector(arrows.default_detector_path() if a.arrow_detector == "auto"
+                                       else a.arrow_detector)
 
     from signfilter import ocr_engine
     signs = [s for s in select_signs(load_dataset(a.gt, a.images), a.signs, 0) if s["text"]][:a.signs]
@@ -216,7 +221,7 @@ def main(argv=None):
                 if clf is not None:
                     fixed, _ = arrows.apply(crop, entries, lines, clf, a.arrow_unsure,
                                             a.arrow_override_none,
-                                            None if a.arrow_agree_deg < 0 else a.arrow_agree_deg)
+                                            None if a.arrow_agree_deg < 0 else a.arrow_agree_deg, det)
                     runs.append((f"{v}+arrows", fixed))
                 for name, es in runs:
                     results[name].append({"sign": sign["id"], "view": angle, "read": es,

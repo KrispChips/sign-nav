@@ -78,7 +78,7 @@ def label_files(paths):
     return out
 
 
-def evaluate(files, clf, ocr="rapid"):
+def evaluate(files, clf, ocr="rapid", detector=None):
     engine = None
     if ocr == "rapid":
         from signfilter import ocr_engine, ocr_lines
@@ -93,7 +93,7 @@ def evaluate(files, clf, ocr="rapid"):
         else:
             lines = [(t["text"], 1.0, t["box"], []) for t in lab.get("text_lines", [])]
         t0 = time.perf_counter()
-        found = arrows.find(img, lines, clf)
+        found = arrows.find(img, lines, clf, detector=detector)
         ms.append(1000 * (time.perf_counter() - t0))
         gt = lab.get("arrows", [])
         pairs = match(gt, found)
@@ -150,6 +150,7 @@ def main(argv=None):
     ap.add_argument("paths", nargs="+", help="label files or folders (searched recursively)")
     ap.add_argument("--model", default=arrows.default_model_path())
     ap.add_argument("--ocr", choices=["rapid", "labels"], default="rapid")
+    ap.add_argument("--detector", help="finder v2: sign-sim arrow detector .onnx ('auto': see arrows.py)")
     ap.add_argument("--out", help="write every arrow's outcome here (json)")
     ap.add_argument("--show", type=int, default=0, help="print this many non-right cases")
     a = ap.parse_args(argv)
@@ -157,8 +158,11 @@ def main(argv=None):
         ap.error("no model: pass --model or set SIGN_NAV_ARROW_MODEL")
     clf = arrows.ArrowClassifier(a.model)
     files = label_files(a.paths)
-    rows, false_arrows, per_sign, ms = evaluate(files, clf, a.ocr)
-    print(f"model {clf.name}, OCR: {a.ocr}")
+    det = None
+    if a.detector:
+        det = arrows.ArrowDetector(arrows.default_detector_path() if a.detector == "auto" else a.detector)
+    rows, false_arrows, per_sign, ms = evaluate(files, clf, a.ocr, det)
+    print(f"model {clf.name}, finder: {det.name if det else 'shape rules'}, OCR: {a.ocr}")
     print(report(rows, false_arrows, ms, len(files)))
     if a.show:
         bad = [r for r in rows if r["outcome"] != "right"][:a.show]

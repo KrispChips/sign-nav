@@ -300,9 +300,74 @@ def _overlaps(a, b):
     return iou >= NMS_IOU or contain >= NMS_CONTAIN
 
 
-def find(crop_bgr, ocr_lines, clf: ArrowClassifier, keep_unsure=True):
-    """Sign crop (BGR) + OCR lines [(text, conf, box)] -> arrows (ARROW and, by default, UNSURE)."""
-    cands = candidates(crop_bgr, ocr_lines)
+class ArrowDetector:
+    """sign-sim's wayfinding-arrow detector (v2 finder: YOLO11n fine-tuned on synthetic signs,
+    sign-sim train/arrow_detector.py). Sign crop -> arrow boxes; the classifier still gives
+    the direction. Contract from the JSON beside the ONNX: input 1x3xSxS RGB 0-1, letterboxed
+    (aspect kept, centred, padded 114); output 1x5xN rows cx, cy, w, h (input px), score; NMS
+    here. letterbox() / decode() mirror sign-sim's reference functions (tested to match).
+    License: AGPL-3.0 (Ultralytics), unlike the classifier."""
+
+    def __init__(self, model_path: str, meta_path: Optional[str] = None, providers=None):
+        import onnxruntime as ort
+        meta_path = meta_path or os.path.splitext(model_path)[0] + ".json"
+        with open(meta_path, encoding="utf-8") as f:
+            self.meta = meta = json.load(f)
+        lb = meta["letterbox"]
+        self.size, self.pad = int(lb["size"]), int(lb["pad_value"])
+        self.min_score = float(meta["accept"]["min_score"])
+        self.nms_iou = float(meta["accept"]["nms_iou"])
+        self.name = meta.get("name", os.path.basename(model_path))
+        self.sess = ort.InferenceSession(model_path, providers=providers or ["CPUExecutionProvider"])
+        self.input_name = meta["input"].get("name") or self.sess.get_inputs()[0].name
+
+    def letterbox(self, rgb):
+        h, w = rgb.shape[:2]
+        s = min(self.size / h, self.size / w)
+        nh, nw = max(1, round(h * s)), max(1, round(w * s))
+        im = cv2.resize(rgb, (nw, nh), interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR)
+        top, left = (self.size - nh) // 2, (self.size - nw) // 2
+        canvas = np.full((self.size, self.size, 3), self.pad, np.uint8)
+        canvas[top:top + nh, left:left + nw] = im
+        return canvas.astype(np.float32).transpose(2, 0, 1)[None] / 255.0, s, (left, top)
+
+    def decode(self, out, scale, pad, min_score=None, max_det=100):
+        """Raw output -> [(x0, y0, x1, y1, score)] in crop pixels, best first."""
+        conf = self.min_score if min_score is None else min_score
+        p = out[0].T
+        p = p[p[:, 4] >= conf]
+        if not len(p):
+            return []
+        cx, cy, w, h, sc = p.T
+        x0, y0 = cx - w / 2, cy - h / 2
+        keep = cv2.dnn.NMSBoxes(np.stack([x0, y0, w, h], 1).tolist(), sc.tolist(), conf, self.nms_iou)
+        keep = np.array(keep).reshape(-1)[:max_det]
+        res = []
+        for i in keep:
+            bx0, by0 = (x0[i] - pad[0]) / scale, (y0[i] - pad[1]) / scale
+            res.append((float(bx0), float(by0), float(bx0 + w[i] / scale), float(by0 + h[i] / scale), float(sc[i])))
+        return sorted(res, key=lambda r: -r[4])
+
+    def __call__(self, crop_bgr, min_score=None):
+        x, s, pad = self.letterbox(cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2RGB))
+        return self.decode(self.sess.run(None, {self.input_name: x})[0], s, pad, min_score)
+
+
+def default_detector_path() -> Optional[str]:
+    """$SIGN_NAV_ARROW_DETECTOR, else sign-sim's checkout next to this repo, if present."""
+    p = os.environ.get("SIGN_NAV_ARROW_DETECTOR") or os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "..", "sign-sim", "checkpoints", "arrowdet_v1",
+        "onnx", "arrowdet_v1.onnx")
+    return p if os.path.exists(p) else None
+
+
+def find(crop_bgr, ocr_lines, clf: ArrowClassifier, keep_unsure=True, detector=None):
+    """Sign crop (BGR) + OCR lines [(text, conf, box)] -> arrows (ARROW and, by default, UNSURE).
+    With `detector` (ArrowDetector), its boxes replace the shape candidates (finder v2)."""
+    if detector is not None:
+        cands = [((x0, y0, x1, y1), "detector") for x0, y0, x1, y1, _ in detector(crop_bgr)]
+    else:
+        cands = candidates(crop_bgr, ocr_lines)
     if not cands:
         return []
     image = Image.fromarray(cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2RGB))
@@ -716,9 +781,10 @@ def apply_found(entries, ocr_lines, arrows, lay=None, unsure="gemma", override_n
 
 
 def apply(crop_bgr, entries, ocr_lines, clf: ArrowClassifier, unsure="gemma", override_none=False,
-          agree_deg=AGREE_DEG):
-    """Find the sign's arrows and re-decide each entry's arrow -> (entries, arrows found)."""
-    found = find(crop_bgr, ocr_lines, clf)
+          agree_deg=AGREE_DEG, detector=None):
+    """Find the sign's arrows and re-decide each entry's arrow -> (entries, arrows found).
+    `detector` (ArrowDetector): finder v2 instead of the shape rules."""
+    found = find(crop_bgr, ocr_lines, clf, detector=detector)
     lay = layout(crop_bgr, ocr_lines, found)
     return apply_found(entries, ocr_lines, found, lay, unsure, override_none, agree_deg), found
 
