@@ -85,3 +85,49 @@ def test_unclear_then_settled_by_a_closer_look():
     assert "isn't clear yet" in g.on_read(read(5, 0.0, "unclear")).text
     d = g.on_read(read(5, 1.0, "up-left", update=True))
     assert d.kind == "spoken" and "ahead to the left" in d.text
+
+
+# ---------------------------------------------------------------- narrowing and asking Gemma again
+
+def test_no_arrow_found_only_counts_on_a_small_sign():
+    e = ent("Exit", "right", "right", "gemma", None)
+    assert is_open(e, 60) and not is_open(e, 150)
+    rc = Rechecker()
+    rc.add(1, GEMMA[1:2], [e], 150)                  # a big exit sign: the chevron was missed
+    assert rc.pending == {}
+
+
+CONFLICT = [ent("Radiology", "unclear", "left", "conflict-unclear"),
+            ent("214", "none", "none", "gemma", None)]
+GEMMA2 = [{"text": "Radiology", "arrow": "left"}, {"text": "214", "arrow": "none"}]
+
+
+def test_a_conflict_goes_back_to_gemma_once_and_agreement_settles_it():
+    rc = Rechecker()
+    rc.add(1, GEMMA2, CONFLICT, 40)
+    assert rc.due({1: 55}) == 1 and not rc.wants_finder(1) and rc.wants_reask(1)
+    rc.reask_sent(1)
+    rc.forget(set())                                  # out of view: the answer is still awaited
+    assert 1 in rc.pending and rc.due({1: 80}) is None
+    second = [ent("RADIOLOGY", "up", "up-left", "classifier"),         # Gemma now says up-left
+              ent("214", "none", "none", "gemma", None)]
+    changed, entries = rc.resolve(1, second)
+    assert changed == [0] and entries[0]["arrow"] == "up"
+    assert entries[0]["text"] == "Radiology" and entries[0]["arrow_source"] == "classifier-reask"
+    assert entries[0]["arrow_gemma"] == "left" and entries[0]["arrow_gemma2"] == "up-left"
+    assert 1 not in rc.pending
+
+
+def test_gemma_still_disagreeing_changes_nothing():
+    rc = Rechecker()
+    rc.add(1, GEMMA2, CONFLICT, 40)
+    rc.reask_sent(1)
+    changed, entries = rc.resolve(1, [ent("Radiology", "unclear", "left", "conflict-unclear")])
+    assert changed == [] and entries[0]["arrow"] == "unclear" and 1 not in rc.pending
+    assert rc.resolve(1, []) == ([], None)            # late or repeated answers are ignored
+
+
+def test_conflicts_are_not_kept_when_asking_again_is_off():
+    rc = Rechecker(reask=False)
+    rc.add(1, GEMMA2, CONFLICT, 40)
+    assert rc.pending == {}

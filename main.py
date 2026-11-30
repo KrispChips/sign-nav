@@ -176,7 +176,10 @@ def main():
                     help="a confident arrow at the end of an entry's row replaces Gemma's 'none'")
     ap.add_argument("--no-arrow-recheck", action="store_true",
                     help="don't look at a read sign's unsettled arrows again as it gets closer "
-                         "(arrows.Rechecker: OCR + finder on the bigger view, no Gemma call)")
+                         "(arrows.Rechecker: OCR + finder on the bigger view)")
+    ap.add_argument("--no-arrow-reask", action="store_true",
+                    help="on a closer look, don't ask Gemma again about entries whose arrow the "
+                         "classifier disagrees with (one extra Gemma read per such sign)")
     ap.add_argument("--no-clip", action="store_true", help="OCR only: no CLIP rescue of symbol-only signs")
     ap.add_argument("--no-fast-plates", action="store_true",
                     help="send simple door plates to Gemma too (default: plain OCR reads them, "
@@ -259,6 +262,7 @@ def main():
         plate_engine = sign_filter.ocr.engine if sign_filter else _ocr_engine()
         plate_stats = dict(plate_views_ocrd=0, plates_read_by_ocr=0, plate_ocr_ms=0.0)
     arrow_clf = arrow_engine = rechecker = None
+    agree_deg = None if a.arrow_agree_deg < 0 else a.arrow_agree_deg
     if a.arrow_model:
         import arrows
         path = arrows.default_model_path() if a.arrow_model == "auto" else a.arrow_model
@@ -268,8 +272,8 @@ def main():
         arrow_engine = sign_filter.ocr.engine if sign_filter else None
         arrow_stats = dict(arrow_signs=0, arrow_entries_changed=0, arrow_entries_unclear=0,
                            arrow_ms=0.0, arrow_rechecks=0, arrow_recheck_upgrades=0,
-                           arrow_recheck_ms=0.0)
-        rechecker = None if a.no_arrow_recheck else arrows.Rechecker()
+                           arrow_recheck_ms=0.0, arrow_reasks=0, arrow_reask_upgrades=0)
+        rechecker = None if a.no_arrow_recheck else arrows.Rechecker(reask=not a.no_arrow_reask)
         print(f"[arrows] {arrow_clf.name}: unsure -> {a.arrow_unsure}, agree within "
               f"{a.arrow_agree_deg:g} deg, override none {a.arrow_override_none}")
     reader = SignReader(a.model, a.ollama_host, think=a.think,
@@ -356,6 +360,8 @@ def main():
         guide_say(guide.start(0.0))
 
     def handle_read(fut, job, t):
+        if job.get("reask"):
+            return reask_result(fut, job, t)
         tr, info, ocr_text = job["track"], job["info"], job["ocr"]
         try:
             entries, raw = fut.result()
@@ -392,7 +398,7 @@ def main():
             lines = ocr_lines(arrow_engine, job["crop"])
         new, found = arrows.apply(job["crop"], entries, lines, arrow_clf, a.arrow_unsure,
                                   a.arrow_override_none,
-                                  None if a.arrow_agree_deg < 0 else a.arrow_agree_deg)
+                                  agree_deg)
         ms = 1000 * (time.perf_counter() - t0)
         changed = [e for e in new if e["arrow"] != e["arrow_gemma"]]
         arrow_stats["arrow_signs"] += 1
@@ -406,47 +412,91 @@ def main():
             rechecker.add(tr.id, entries, new, job["info"]["height_px"])
         return new, dict(ms=round(ms, 1), arrows=[x.as_dict() for x in found])
 
+    def _log_look(kind, tid, t, h_before, h, ms, changed, found, decided):
+        rlog.write(json.dumps(dict(kind=kind, track=tid, t=t, h_before=round(h_before, 1),
+                                   h=round(h, 1), ms=round(ms, 1), changed=changed,
+                                   arrows=[x.as_dict() for x in found],
+                                   entries=[{k: e.get(k) for k in ("text", "arrow", "arrow_gemma",
+                                                                   "arrow_source", "arrow_rule",
+                                                                   "arrow_prob")} for e in decided]))
+                   + "\n")
+        rlog.flush()
+
+    def _deliver_upgrades(kind, tr, t, info, changed, entries, lines, raw, ms, found):
+        for i in changed:
+            print(f"[arrows] track {tr.id} {kind}: {entries[i]['text']!r} -> {entries[i]['arrow']} "
+                  f"(p={entries[i].get('arrow_prob')})", flush=True)
+        ocr_text = " | ".join(f"{x} ({c:.2f})" for x, c, *_ in lines)
+        deliver(tr, t, entries, info, ocr_text, raw, kind,
+                found=dict(ms=round(ms, 1), arrows=[x.as_dict() for x in found]),
+                update=[entries[i] for i in changed])
+
     def recheck_arrows(frame):
-        """One read sign in view whose arrows weren't settled, now seen bigger: find its arrows
-        on this view and deliver any entry that became sure (arrows.Rechecker)."""
+        """One read sign in view whose arrows weren't settled, now seen bigger (arrows.Rechecker):
+        find its arrows on this view and deliver entries that became sure; for conflicts, send
+        this view to Gemma once more (handled in reask_result)."""
+        nonlocal arrow_engine
         import arrows
         from signfilter import ocr_engine, ocr_lines
-        nonlocal arrow_engine
         seen = {tr.id: tr for tr in tracker.tracks if tr.last_t == frame.t and tr.last_crop is not None}
         tid = rechecker.due({i: tr.last_info["height_px"] for i, tr in seen.items()})
         rechecker.forget({tr.id for tr in tracker.tracks})
         if tid is None:
             return
-        tr = seen[tid]
+        tr, h = seen[tid], tr_h(seen[tid])
         h_before = rechecker.pending[tid].height
         t0 = time.perf_counter()
         arrow_engine = arrow_engine or ocr_engine()
         lines = ocr_lines(arrow_engine, tr.last_crop)
-        new, found = arrows.apply(tr.last_crop, rechecker.gemma_entries(tid), lines, arrow_clf,
-                                  a.arrow_unsure, a.arrow_override_none,
-                                  None if a.arrow_agree_deg < 0 else a.arrow_agree_deg)
-        changed, entries = rechecker.update(tid, new, tr.last_info["height_px"])
-        ms = 1000 * (time.perf_counter() - t0)
-        arrow_stats["arrow_rechecks"] += 1
-        arrow_stats["arrow_recheck_ms"] += ms
-        rlog.write(json.dumps(dict(track=tid, t=frame.t, h_before=round(h_before, 1),
-                                   h=round(tr.last_info["height_px"], 1), ms=round(ms, 1),
-                                   changed=changed, arrows=[x.as_dict() for x in found],
-                                   entries=[{k: e.get(k) for k in ("text", "arrow", "arrow_gemma",
-                                                                   "arrow_source", "arrow_rule",
-                                                                   "arrow_prob")} for e in new]))
-                   + "\n")
-        rlog.flush()
-        if not changed:
+        if rechecker.wants_finder(tid):
+            new, found = arrows.apply(tr.last_crop, rechecker.gemma_entries(tid), lines, arrow_clf,
+                                      a.arrow_unsure, a.arrow_override_none, agree_deg)
+            changed, entries = rechecker.update(tid, new, h)
+            ms = 1000 * (time.perf_counter() - t0)
+            arrow_stats["arrow_rechecks"] += 1
+            arrow_stats["arrow_recheck_ms"] += ms
+            _log_look("finder", tid, frame.t, h_before, h, ms, changed, found, new)
+            if changed:
+                arrow_stats["arrow_recheck_upgrades"] += len(changed)
+                _deliver_upgrades("arrow-recheck", tr, frame.t, tr.last_info, changed, entries,
+                                  lines, None, ms, found)
+        else:
+            rechecker.looked(tid, h)
+        if tid in rechecker.pending and rechecker.wants_reask(tid):
+            rechecker.reask_sent(tid)
+            crop = tr.last_crop.copy()
+            arrow_stats["arrow_reasks"] += 1
+            print(f"[arrows] track {tid}: arrows disagree with Gemma's; asking Gemma again on a "
+                  f"view {h / h_before:.1f}x bigger", flush=True)
+            pending[pool.submit(reader, crop)] = {
+                "track": tr, "info": tr.last_info, "ocr": "", "sent": time.time(), "crop": crop,
+                "ocr_lines": lines, "reask": True, "h_before": h_before}
+
+    def tr_h(tr):
+        return float(tr.last_info["height_px"])
+
+    def reask_result(fut, job, t):
+        """Gemma's second read of a closer view of a sign with conflicting arrows."""
+        import arrows
+        tr = job["track"]
+        try:
+            entries, raw = fut.result()
+        except Exception as e:  # noqa: BLE001
+            print(f"[vlm] error on track {tr.id} (asked again): {e}")
+            rechecker.resolve(tr.id, [])
             return
-        arrow_stats["arrow_recheck_upgrades"] += len(changed)
-        for i in changed:
-            print(f"[arrows] track {tid} closer look: {entries[i]['text']!r} -> {entries[i]['arrow']} "
-                  f"(p={entries[i].get('arrow_prob')})", flush=True)
-        ocr_text = " | ".join(f"{t} ({c:.2f})" for t, c, *_ in lines)
-        deliver(tr, frame.t, entries, tr.last_info, ocr_text, None, "arrow-recheck",
-                found=dict(ms=round(ms, 1), arrows=[x.as_dict() for x in found]),
-                update=[entries[i] for i in changed])
+        t0 = time.perf_counter()
+        new, found = arrows.apply(job["crop"], entries, job["ocr_lines"], arrow_clf, a.arrow_unsure,
+                                  a.arrow_override_none, agree_deg)
+        changed, final = rechecker.resolve(tr.id, new)
+        ms = 1000 * (time.perf_counter() - t0)
+        print(f"[vlm] track {tr.id}: asked again, read in {time.time() - job['sent']:.1f} s; "
+              f"{len(changed)} arrow(s) settled", flush=True)
+        _log_look("gemma", tr.id, t, job["h_before"], tr_h(tr), ms, changed, found, new)
+        if changed:
+            arrow_stats["arrow_reask_upgrades"] += len(changed)
+            _deliver_upgrades("arrow-reask", tr, t, job["info"], changed, final, job["ocr_lines"],
+                              raw, ms, found)
 
     def deliver(tr, t, entries, info, ocr_text, raw, source, confirmed=True, outcome=None,
                 found=None, update=None):

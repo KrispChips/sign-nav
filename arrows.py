@@ -726,84 +726,165 @@ def apply(crop_bgr, entries, ocr_lines, clf: ArrowClassifier, unsure="gemma", ov
 # ---------------------------------------------------------------- closer looks (phase 5)
 # A far arrow is small and blurry; the user keeps walking, so the same sign is seen again
 # bigger. After Gemma's read, a sign whose arrows weren't settled stays on a list; whenever
-# its current view is RECHECK_GAIN x bigger than at its last check, the arrows are found again
-# on that view (OCR + finder, no Gemma call) and the policy re-run on Gemma's entries.
-# Only upgrades count: an entry still open becomes the classifier's confident direction
-# (within the agreement angle, as in decide()). A re-check never turns a direction into
-# "unclear", and a conflict (classifier far from Gemma) stays one: seeing it again doesn't
-# tell a misread from a mispairing.
+# its current view is RECHECK_GAIN x bigger than at its last check:
+#   open entries      the arrows are found again on that view (OCR + finder, no Gemma call)
+#                     and the policy re-run on Gemma's entries. Open = the arrow found was
+#                     unsure, or (only on a small sign, < NO_ARROW_MAX_PX tall at the read)
+#                     Gemma gave a direction and no arrow was found: on a big sign a missed
+#                     arrow (an exit icon's chevron) won't show up closer either.
+#   conflict entries  (classifier > the agreement angle from Gemma) Gemma reads the closer
+#                     view once more; if its new arrow agrees with the classifier's, the
+#                     entry takes it. Seeing it again alone can't tell a misread from a
+#                     mispairing (both repeat), a second, closer read by Gemma can.
+# Only upgrades count: an entry becomes a confident direction both agree on. Nothing turns
+# "unclear", and an entry already settled is never changed.
 
 OPEN_SOURCES = ("unclear", "gemma-unsure")    # an arrow found but not sure
+CONFLICT_SOURCES = ("conflict-unclear", "conflict-gemma")
 RECHECK_GAIN = 1.25
 RECHECK_MAX = 3
+NO_ARROW_MAX_PX = 100
 
 
-def is_open(e) -> bool:
-    """An entry whose arrow a closer look could settle: the arrow found was unsure, or Gemma
-    gave a direction and no arrow was found for it."""
+def is_open(e, height=0.0) -> bool:
+    """An entry whose arrow a closer look by the finder could settle (see above)."""
     src = e.get("arrow_source")
     if src in OPEN_SOURCES:
         return True
-    return src == "gemma" and e.get("arrow_rule") is None and e.get("arrow_gemma", "none") != "none"
+    return (src == "gemma" and e.get("arrow_rule") is None and e.get("arrow_gemma", "none") != "none"
+            and height < NO_ARROW_MAX_PX)
+
+
+def is_conflict(e) -> bool:
+    return e.get("arrow_source") in CONFLICT_SOURCES
+
+
+def _same_text(a, b) -> bool:
+    ta, tb = _tokens(a), _tokens(b)
+    if not ta or not tb:
+        return False
+    hits = sum(any(_same(x, y) for y in tb) for x in ta)
+    return hits >= max(len(ta), len(tb)) / 2
 
 
 @dataclass
 class _Pending:
-    gemma: list            # Gemma's entries (her arrows), the policy's input
+    gemma: list            # Gemma's entries (Gemma's arrows), the policy's input
     final: list            # the entries as last delivered
-    height: float          # sign height (px) at the last check
+    height: float          # sign height (px) at the last look
+    open: set              # indices a finder look may settle
+    conflicts: set         # indices a second Gemma read may settle
     checks: int = 0
+    reask: Optional[str] = None     # None / "sent" / "done"
 
 
 class Rechecker:
     """Which read signs to look at again, and what a new look changes.
 
       rc.add(track_id, gemma_entries, decided_entries, height_px)   # after a read
-      tid = rc.due({track_id: height_px, ...})     # signs in view now -> one to check, or None
-      changed, entries = rc.update(tid, apply(...)[0], height_px)   # indices upgraded, all entries
+      tid = rc.due({track_id: height_px, ...})     # signs in view now -> one to look at, or None
+      if rc.wants_finder(tid):
+          changed, entries = rc.update(tid, apply(view, rc.gemma_entries(tid), ...)[0], h)
+      if rc.wants_reask(tid):
+          rc.reask_sent(tid)     # ... Gemma reads the view; then, with apply() on that new read:
+          changed, entries = rc.resolve(tid, decided_new_entries)
       rc.forget(alive_ids)
     """
 
-    def __init__(self, gain=RECHECK_GAIN, max_checks=RECHECK_MAX):
-        self.gain, self.max_checks = gain, max_checks
+    def __init__(self, gain=RECHECK_GAIN, max_checks=RECHECK_MAX, reask=True):
+        self.gain, self.max_checks, self.reask = gain, max_checks, reask
         self.pending: dict = {}
 
     def add(self, tid, gemma, final, height):
-        if any(is_open(e) for e in final):
-            self.pending[tid] = _Pending([dict(e) for e in gemma], [dict(e) for e in final], float(height))
+        open_ = {i for i, e in enumerate(final) if is_open(e, height)}
+        conflicts = {i for i, e in enumerate(final) if is_conflict(e)} if self.reask else set()
+        if open_ or conflicts:
+            self.pending[tid] = _Pending([dict(e) for e in gemma], [dict(e) for e in final],
+                                         float(height), open_, conflicts)
         else:
             self.pending.pop(tid, None)
 
+    def _active(self, p) -> bool:
+        finder = bool(p.open) and p.checks < self.max_checks
+        gemma = bool(p.conflicts) and p.reask is None
+        return finder or gemma
+
     def due(self, heights: dict):
-        """The pending sign in view that grew most since its last check (by at least `gain`)."""
+        """The pending sign in view that grew most since its last look (by at least `gain`)."""
         best = None
         for tid, h in heights.items():
             p = self.pending.get(tid)
-            if p is None or p.checks >= self.max_checks or h < self.gain * p.height:
+            if p is None or not self._active(p) or h < self.gain * p.height:
                 continue
             if best is None or h / p.height > best[0]:
                 best = (h / p.height, tid)
         return best[1] if best else None
 
-    def update(self, tid, new_entries, height):
-        """A new look's decided entries (same order as Gemma's) -> (indices that upgraded,
-        the sign's entries now)."""
+    def wants_finder(self, tid) -> bool:
         p = self.pending[tid]
-        p.checks += 1
-        p.height = float(height)
-        changed = []
-        for i, (old, new) in enumerate(zip(p.final, new_entries)):
-            if is_open(old) and new.get("arrow_source") == "classifier":
-                p.final[i] = dict(new, arrow_recheck=p.checks)     # settled
-                if new["arrow"] != old["arrow"]:
-                    changed.append(i)                              # ... and worth saying
-        if not any(is_open(e) for e in p.final) or p.checks >= self.max_checks:
-            del self.pending[tid]
-        return changed, [dict(e) for e in p.final]
+        return bool(p.open) and p.checks < self.max_checks
+
+    def wants_reask(self, tid) -> bool:
+        p = self.pending[tid]
+        return bool(p.conflicts) and p.reask is None
 
     def gemma_entries(self, tid):
         return [dict(e) for e in self.pending[tid].gemma]
 
+    def looked(self, tid, height):
+        """A look happened at this size (the next one needs `gain` more)."""
+        self.pending[tid].height = float(height)
+
+    def update(self, tid, new_entries, height):
+        """A finder look's decided entries (same order as Gemma's first read) -> (indices that
+        changed, the sign's entries now)."""
+        p = self.pending[tid]
+        p.checks += 1
+        p.height = float(height)
+        changed = []
+        for i in sorted(p.open):
+            new = new_entries[i]
+            if new.get("arrow_source") == "classifier":
+                old = p.final[i]
+                p.final[i] = dict(new, arrow_recheck=p.checks)      # settled
+                p.open.discard(i)
+                if new["arrow"] != old["arrow"]:
+                    changed.append(i)                               # ... and worth saying
+        self._maybe_done(tid)
+        return changed, [dict(e) for e in p.final]
+
+    def reask_sent(self, tid):
+        self.pending[tid].reask = "sent"
+
+    def resolve(self, tid, new_entries):
+        """Gemma's second read of a closer view, decided by the policy (apply()) -> (indices
+        of the FIRST read's entries that changed, the sign's entries now). A conflict entry
+        is settled when the same text in the new read got the classifier's direction (so
+        Gemma's new arrow agrees with it)."""
+        p = self.pending.get(tid)
+        if p is None:
+            return [], None
+        p.reask = "done"
+        changed = []
+        for i in sorted(p.conflicts):
+            old = p.final[i]
+            match = next((n for n in new_entries if _same_text(old.get("text", ""), n.get("text", ""))), None)
+            if match is not None and match.get("arrow_source") == "classifier":
+                p.final[i] = dict(match, text=old["text"], arrow_gemma=old.get("arrow_gemma"),
+                                  arrow_gemma2=match.get("arrow_gemma"), arrow_source="classifier-reask")
+                if match["arrow"] != old["arrow"]:
+                    changed.append(i)
+        p.conflicts.clear()
+        self._maybe_done(tid)
+        return changed, [dict(e) for e in p.final]
+
+    def _maybe_done(self, tid):
+        p = self.pending[tid]
+        if p.reask == "sent":
+            return                      # Gemma's answer still to come
+        if not self._active(p):
+            del self.pending[tid]
+
     def forget(self, alive):
-        for tid in [t for t in self.pending if t not in alive]:
+        for tid in [t for t, p in self.pending.items() if t not in alive and p.reask != "sent"]:
             del self.pending[tid]
