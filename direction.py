@@ -100,9 +100,14 @@ _FACING = {"up": 0, "left": -90, "right": 90, "up-left": -45, "up-right": 45,
            "down-left": -135, "down-right": 135}
 
 
+UNCLEAR_PHRASE = "arrow not clear yet"
+
+
 def arrow_phrase(arrow, rel, mount):
     if arrow == "none":
         return None
+    if arrow == "unclear":                           # arrows.py: an arrow we couldn't read
+        return UNCLEAR_PHRASE
     look = _reader_dir(rel, mount)
     if look == 0.0:                                  # sign faces us: full 2D mapping
         if arrow in _FACING:

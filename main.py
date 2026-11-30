@@ -163,6 +163,17 @@ def main():
                     help="read a sign this long after it left view (s; was 1.5). Lower is sooner, "
                          "from a slightly farther view: big directories may lose a line")
     ap.add_argument("--no-filter", action="store_true", help="send every track to the VLM (no OCR/CLIP check)")
+    ap.add_argument("--arrow-model", default=None,
+                    help="sign-sim arrow classifier (.onnx, its .json beside it): finds the arrows on "
+                         "each read sign and re-decides each entry's arrow (arrows.py); 'auto' = "
+                         "$SIGN_NAV_ARROW_MODEL or ../sign-sim. Off by default (spec section 4)")
+    ap.add_argument("--arrow-unsure", choices=["gemma", "unclear"], default="gemma",
+                    help="an entry's arrow found but not sure (or >--arrow-agree-deg from Gemma's): "
+                         "keep Gemma's arrow, or say the arrow is unclear")
+    ap.add_argument("--arrow-agree-deg", type=float, default=45.0,
+                    help="the classifier replaces Gemma's arrow only within this angle (-1: always)")
+    ap.add_argument("--arrow-override-none", action="store_true",
+                    help="a confident arrow at the end of an entry's row replaces Gemma's 'none'")
     ap.add_argument("--no-clip", action="store_true", help="OCR only: no CLIP rescue of symbol-only signs")
     ap.add_argument("--no-fast-plates", action="store_true",
                     help="send simple door plates to Gemma too (default: plain OCR reads them, "
@@ -244,6 +255,18 @@ def main():
         plate_reader = PlateReader(views=a.plate_views)
         plate_engine = sign_filter.ocr.engine if sign_filter else _ocr_engine()
         plate_stats = dict(plate_views_ocrd=0, plates_read_by_ocr=0, plate_ocr_ms=0.0)
+    arrow_clf = arrow_engine = None
+    if a.arrow_model:
+        import arrows
+        path = arrows.default_model_path() if a.arrow_model == "auto" else a.arrow_model
+        if not path:
+            ap.error("--arrow-model auto: no model found ($SIGN_NAV_ARROW_MODEL or ../sign-sim)")
+        arrow_clf = arrows.ArrowClassifier(path)
+        arrow_engine = sign_filter.ocr.engine if sign_filter else None
+        arrow_stats = dict(arrow_signs=0, arrow_entries_changed=0, arrow_entries_unclear=0,
+                           arrow_ms=0.0)
+        print(f"[arrows] {arrow_clf.name}: unsure -> {a.arrow_unsure}, agree within "
+              f"{a.arrow_agree_deg:g} deg, override none {a.arrow_override_none}")
     reader = SignReader(a.model, a.ollama_host, think=a.think,
                         **({"prompt": a.prompt} if a.prompt else {}))
     reader.warm_up()
@@ -338,6 +361,9 @@ def main():
             return
         print(f"[vlm] track {tr.id}: read in {time.time() - job['sent']:.1f} s "
               f"({len(entries)} entries)", flush=True)
+        found = None
+        if arrow_clf is not None and entries:
+            entries, found = check_arrows(tr, job, entries)
         confirmed, outcome = True, None
         if legibility is not None:
             # Same check as the simulation: the returned printed text must be backed by OCR on
@@ -345,9 +371,35 @@ def main():
             # threshold and reads again closer (or gives up after two).
             confirmed = cross_check(entries, ocr_text)
             outcome = triggers[tr.id].read_result(confirmed).action
-        deliver(tr, t, entries, info, ocr_text, raw, "vlm", confirmed, outcome)
+        deliver(tr, t, entries, info, ocr_text, raw, "vlm", confirmed, outcome, found)
 
-    def deliver(tr, t, entries, info, ocr_text, raw, source, confirmed=True, outcome=None):
+    def check_arrows(tr, job, entries):
+        """Find the sign's arrows on the crop Gemma read and re-decide each entry's arrow
+        (arrows.apply; docs/arrow-classifier-integration.md)."""
+        nonlocal arrow_engine
+        import arrows
+        from signfilter import ocr_engine, ocr_lines
+        t0 = time.perf_counter()
+        lines = job.get("ocr_lines")
+        if lines is None:                          # no filter pass on this crop: OCR it now
+            arrow_engine = arrow_engine or ocr_engine()
+            lines = ocr_lines(arrow_engine, job["crop"])
+        new, found = arrows.apply(job["crop"], entries, lines, arrow_clf, a.arrow_unsure,
+                                  a.arrow_override_none,
+                                  None if a.arrow_agree_deg < 0 else a.arrow_agree_deg)
+        ms = 1000 * (time.perf_counter() - t0)
+        changed = [e for e in new if e["arrow"] != e["arrow_gemma"]]
+        arrow_stats["arrow_signs"] += 1
+        arrow_stats["arrow_entries_changed"] += len(changed)
+        arrow_stats["arrow_entries_unclear"] += sum(e["arrow"] == arrows.UNCLEAR for e in new)
+        arrow_stats["arrow_ms"] += ms
+        for e in changed:
+            print(f"[arrows] track {tr.id}: {e['text']!r} {e['arrow_gemma']} -> {e['arrow']} "
+                  f"({e['arrow_source']}, {e.get('arrow_rule')}, p={e.get('arrow_prob')})", flush=True)
+        return new, dict(ms=round(ms, 1), arrows=[x.as_dict() for x in found])
+
+    def deliver(tr, t, entries, info, ocr_text, raw, source, confirmed=True, outcome=None,
+                found=None):
         """A sign's read (Gemma's, or plain OCR's for a door plate) -> guide, speech, logs."""
         mount = mounting(info["theta"], info["frontality"])
         rel = heading.relative(tr.last_theta, tr.last_yaw)   # where it is NOW-ish
@@ -361,7 +413,7 @@ def main():
         log.write(json.dumps(dict(track=tr.id, t=t, source=source, entries=entries, raw=raw,
                                   mount=mount, rel=rel, q=tr.best_q, info=info,
                                   attempt=tr.attempts, confirmed=confirmed, outcome=outcome,
-                                  said=said, goal=a.goal,
+                                  said=said, goal=a.goal, arrows=found,
                                   guide=decision.log() if decision else None)) + "\n"); log.flush()
         chat.sign_result(tr, t, said, entries, mount, confirmed=confirmed,
                          decision=decision.kind if decision else None)
@@ -390,8 +442,10 @@ def main():
                     triggers[tr.id].read_result(False)   # not a sign (yet): counts as a failed read
                 return
         sent_to_vlm += 1
-        pending[pool.submit(reader, crop)] = {"track": tr, "info": info, "ocr": ocr_text,
-                                              "sent": time.time()}
+        pending[pool.submit(reader, crop)] = {
+            "track": tr, "info": info, "ocr": ocr_text, "sent": time.time(), "crop": crop,
+            # the filter's OCR lines, with boxes, of this very crop: the arrow finder's input
+            "ocr_lines": sign_filter.ocr.last_lines if sign_filter else None}
         cv2.imwrite(os.path.join(a.debug_dir, f"track{tr.id:04d}.jpg"), crop)
         chat.sign_pending(tr, t, check["reason"] if check else None)
 
@@ -560,7 +614,8 @@ def main():
         video.close()
     summary = dict(boxes_dropped_by_distractor_label=detector.dropped, sent_to_vlm=sent_to_vlm,
                    **({f"filter_{k}": v for k, v in sign_filter.stats.items()} if sign_filter else {}),
-                   **({k: round(v, 1) for k, v in plate_stats.items()} if plate_reader else {}))
+                   **({k: round(v, 1) for k, v in plate_stats.items()} if plate_reader else {}),
+                   **({k: round(v, 1) for k, v in arrow_stats.items()} if arrow_clf else {}))
     with open(os.path.join(a.debug_dir, "summary.json"), "w") as f:
         json.dump(summary, f, indent=1)
     print("[summary] " + "  ".join(f"{k}={v}" for k, v in summary.items()))

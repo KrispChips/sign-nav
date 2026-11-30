@@ -35,12 +35,15 @@ from rapidfuzz import fuzz, process, utils
 
 ARROW_TO_SG = {"up": "forward", "up-left": "forward-left", "up-right": "forward-right",
                "left": "left", "right": "right", "down": "down", "down-left": "down-left",
-               "down-right": "down-right", "none": "locational"}
+               "down-right": "down-right", "none": "locational",
+               "unclear": "unclear"}   # arrows.py: an arrow we couldn't read: never right, not "locational"
 
 
 def to_sg(text: str, arrow: str, via: str = None) -> str:
     """Our {text, arrow[, via]} -> their direction word."""
     a = ARROW_TO_SG.get(arrow, "locational")
+    if arrow == "unclear":
+        return a
     if via and arrow in ("up", "down"):   # reader said the way is an escalator / stairs
         return f"{arrow}-{via}"
     t = text.lower()

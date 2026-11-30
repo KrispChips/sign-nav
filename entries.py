@@ -23,7 +23,11 @@ OCR_REPAIR_PENALTY = 0.8
 
 # ---------------------------------------------------------------- arrows
 
-ARROWS = ("left", "right", "up", "down", "up-left", "up-right", "down-left", "down-right", "none")
+ARROWS = ("left", "right", "up", "down", "up-left", "up-right", "down-left", "down-right", "none",
+          "unclear")
+# "unclear": an arrow serves the entry but its direction isn't sure (arrows.py). It is NOT
+# "none": "none" means the entry labels THIS place (a door plate, arrival); an arrow we
+# couldn't read must never mean that. Gemma's own vocabulary (vlm.ARROWS) doesn't include it.
 _ARROW_ALIASES = {
     "straight": "up", "ahead": "up", "forward": "up", "straight-left": "up-left",
     "straight-right": "up-right", "locational": "none", "here": "none", "": "none",

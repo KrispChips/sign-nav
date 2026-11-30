@@ -31,6 +31,20 @@ def _font(size, bold=False):
         return ImageFont.load_default()
 
 
+def _arrow_note(e):
+    """Where an entry's arrow came from, when the arrow classifier was involved (arrows.py)."""
+    src, g = e.get("arrow_source"), e.get("arrow_gemma")
+    if src in (None, "gemma"):
+        return ""
+    if src == "classifier" and e["arrow"] == g:
+        return "  [classifier agrees]"
+    if src in ("classifier", "classifier-none-override"):
+        return f"  [classifier; Gemma: {g}]"
+    if src in ("unclear", "conflict-unclear"):
+        return f"  [unclear; Gemma: {g}, found: {e.get('arrow_found')}]"
+    return f"  [{src}; found: {e.get('arrow_found')}]"
+
+
 class ChatLog:
     """Messages for the right-hand panel. Sign cards are updated in place when Gemma answers."""
 
@@ -70,7 +84,7 @@ class ChatLog:
         item["lines"] = ([f"“{sentence}”"] if sentence else []) + (
             [f"filter: {item['check']}"] if item.get("check") else []) + [
             f"• {e['text']}" + ("" if e["arrow"] == "none" else f"  (arrow: {e['arrow']})")
-            for e in entries]
+            + _arrow_note(e) for e in entries]
 
     def guide(self, t, heard, text, kind):
         """What the user said (if anything) and the guide's answer."""

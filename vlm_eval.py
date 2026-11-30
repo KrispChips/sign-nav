@@ -12,7 +12,14 @@ Reported per prompt: text recall; arrow accuracy over entries whose text was rea
 and within 45 degrees, e.g. up-left read as left), split by signs whose entries share one
 arrow vs point different ways, by diagonal / straight / locational ("none") arrows;
 stability (same arrow from both views); annotated pictograms reported (TOILET = "Toilets");
-entries per read matching nothing annotated (text or pictogram) and no facility name."""
+entries per read matching nothing annotated (text or pictogram) and no facility name.
+
+With --arrow-model, each prompt is also scored with the arrow classifier (arrows.py) on the
+same reads ("<prompt>+arrows"): OCR the crop, find the arrows, re-decide each entry's arrow,
+exactly as main.py does. Arrows are then also counted as "unclear" (cheap: the sign is seen
+again closer) or wrong (would be spoken).
+
+  python vlm_eval.py --gt ... --images ... --prompts v4 --arrow-model auto --arrow-unsure unclear"""
 import argparse
 import collections
 import hashlib
@@ -131,6 +138,9 @@ def summarize(results):
         "arrow_straight": acc(a for a in arr if a["kind"] == "straight"),
         "arrow_diagonal": acc(a for a in arr if a["kind"] == "diagonal"),
         "arrow_none": acc(a for a in arr if a["kind"] == "none"),
+        "arrow_unclear": (float(np.mean([a["read"] == "unclear" for a in arr])), len(arr)) if arr else (None, 0),
+        "arrow_wrong": (float(np.mean([not a["exact"] and a["read"] != "unclear" for a in arr])), len(arr))
+        if arr else (None, 0),
         "stable_across_views": (float(np.mean([len(set(v.values())) == 1 for v in two])), len(two)) if two else (None, 0),
         "invented_per_read": float(np.mean([r["score"]["invented"] for r in results])) if results else None,
         "symbols_reported": (lambda xs: (float(np.mean(xs)), len(xs)) if xs else (None, 0))(
@@ -144,6 +154,7 @@ def report(table):
             ("arrow within 45 deg", "arrow_within_45"), ("  one-arrow signs", "arrow_one_arrow_signs"),
             ("  mixed-arrow signs", "arrow_mixed_signs"), ("  straight arrows", "arrow_straight"),
             ("  diagonal arrows", "arrow_diagonal"), ("  'none' (this place)", "arrow_none"),
+            ("arrow unclear", "arrow_unclear"), ("arrow wrong (spoken)", "arrow_wrong"),
             ("pictograms reported", "symbols_reported"),
             ("same arrow both views", "stable_across_views"), ("invented entries/read", "invented_per_read")]
     print(f"{'':24}" + "".join(f"{n:>16}" for n in names))
@@ -171,13 +182,24 @@ def main(argv=None):
     ap.add_argument("--views", type=float, nargs="+", default=[0, 30], help="viewing angles")
     ap.add_argument("--cache", default="calib_runs/v1/cache", help="reuse the calibration run's cache")
     ap.add_argument("--out", default="vlm_eval_results.json")
+    ap.add_argument("--arrow-model", help="also score with the arrow classifier ('auto': see arrows.py)")
+    ap.add_argument("--arrow-unsure", choices=["gemma", "unclear"], default="gemma")
+    ap.add_argument("--arrow-agree-deg", type=float, default=45.0, help="-1: classifier always wins")
+    ap.add_argument("--arrow-override-none", action="store_true")
     a = ap.parse_args(argv)
+    clf = None
+    if a.arrow_model:
+        import arrows
+        from signfilter import ocr_lines
+        clf = arrows.ArrowClassifier(arrows.default_model_path() if a.arrow_model == "auto" else a.arrow_model)
 
     from signfilter import ocr_engine
     signs = [s for s in select_signs(load_dataset(a.gt, a.images), a.signs, 0) if s["text"]][:a.signs]
     cache, engine = Cache(a.cache), ocr_engine()
     readers = {v: Reader(v, a.model, a.ollama_host) for v in a.prompts}
     results = {v: [] for v in a.prompts}
+    if clf is not None:
+        results.update({f"{v}+arrows": [] for v in a.prompts})
     calls = 0
     for n, sign in enumerate(signs, 1):
         full = crop_of(sign)
@@ -186,12 +208,20 @@ def main(argv=None):
             p = sample_params(angle, 1.0, stable_seed(sign["id"], angle, 0, 0))
             scene = degrade(full, p)
             crop, _, _ = sight(scene.image, scene.box, scene.K, engine)
+            lines = ocr_lines(engine, crop) if clf is not None else None
             for v, rd in readers.items():
                 entries, hit = rd(crop, cache)
                 calls += not hit
-                results[v].append({"sign": sign["id"], "view": angle, "read": entries,
-                                   "score": score_sign(sign["text"], entries,
-                                                       [t for t, _ in sign["symbol"]])})
+                runs = [(v, entries)]
+                if clf is not None:
+                    fixed, _ = arrows.apply(crop, entries, lines, clf, a.arrow_unsure,
+                                            a.arrow_override_none,
+                                            None if a.arrow_agree_deg < 0 else a.arrow_agree_deg)
+                    runs.append((f"{v}+arrows", fixed))
+                for name, es in runs:
+                    results[name].append({"sign": sign["id"], "view": angle, "read": es,
+                                          "score": score_sign(sign["text"], es,
+                                                              [t for t, _ in sign["symbol"]])})
         print(f"[{n}/{len(signs)}] {sign['id']}  ({calls} new reads)", flush=True)
     table = {f"{v}" + ("" if a.model == "gemma4:e4b" else f"@{a.model}"): summarize(r) for v, r in results.items()}
     Path(a.out).write_text(json.dumps({"model": a.model, "table": table, "results": results}, indent=1))

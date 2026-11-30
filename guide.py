@@ -136,6 +136,7 @@ class Guide:
         self.current: Optional[Instruction] = None
         self.asked: Optional[_Asked] = None
         self.asked_signs: set[int] = set()
+        self.unclear_signs: set[int] = set()     # "arrow not clear yet" already said
         self.noted: list[dict] = []          # for step 2 (topological memory)
         self.user_notes: list[dict] = []
         self.user_side: Optional[str] = None
@@ -309,6 +310,9 @@ class Guide:
                     f"{ways[0]}, another says {ways[1] if len(ways) > 1 else 'something else'}.")
             return self._speak(read, m, text, m.level, "unclear", "matching arrows disagree")
 
+        if m.level >= MatchLevel.SUBGOAL and m.arrow == "unclear":
+            return self._unclear(read, m, where)
+
         if m.level >= MatchLevel.SUBGOAL and way:
             text = self._guidance_text(m, where, way)
             return self._speak(read, m, text, m.level, way, "helps reach the goal")
@@ -319,6 +323,17 @@ class Guide:
                 return self._speak(read, m, text, m.level, "here", "says where the user is")
 
         return self._offer(read, m, where)
+
+    def _unclear(self, read: Read, m: SignMatch, where: str) -> Decision:
+        """The sign helps reach the goal but its arrow couldn't be read (arrows.py "unclear").
+        Said once per sign, and NOT kept as the current instruction: the same sign read
+        clearly from closer must still be spoken."""
+        if read.sign_id in self.unclear_signs:
+            return self._note(read, m, "arrow still unclear")
+        self.unclear_signs.add(read.sign_id)
+        return Decision("spoken", f"Sign {where} is about {self._goal_words()}, but its arrow "
+                        "isn't clear yet. Getting closer may help.", read.t, read.sign_id,
+                        "helps reach the goal, arrow unclear", m)
 
     def _offer(self, read: Read, m: SignMatch, where: str) -> Decision:
         """A sign that doesn't guide: offer it if it has content, otherwise note it."""
