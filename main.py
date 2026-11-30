@@ -174,6 +174,9 @@ def main():
                     help="the classifier replaces Gemma's arrow only within this angle (-1: always)")
     ap.add_argument("--arrow-override-none", action="store_true",
                     help="a confident arrow at the end of an entry's row replaces Gemma's 'none'")
+    ap.add_argument("--no-arrow-recheck", action="store_true",
+                    help="don't look at a read sign's unsettled arrows again as it gets closer "
+                         "(arrows.Rechecker: OCR + finder on the bigger view, no Gemma call)")
     ap.add_argument("--no-clip", action="store_true", help="OCR only: no CLIP rescue of symbol-only signs")
     ap.add_argument("--no-fast-plates", action="store_true",
                     help="send simple door plates to Gemma too (default: plain OCR reads them, "
@@ -255,7 +258,7 @@ def main():
         plate_reader = PlateReader(views=a.plate_views)
         plate_engine = sign_filter.ocr.engine if sign_filter else _ocr_engine()
         plate_stats = dict(plate_views_ocrd=0, plates_read_by_ocr=0, plate_ocr_ms=0.0)
-    arrow_clf = arrow_engine = None
+    arrow_clf = arrow_engine = rechecker = None
     if a.arrow_model:
         import arrows
         path = arrows.default_model_path() if a.arrow_model == "auto" else a.arrow_model
@@ -264,7 +267,9 @@ def main():
         arrow_clf = arrows.ArrowClassifier(path)
         arrow_engine = sign_filter.ocr.engine if sign_filter else None
         arrow_stats = dict(arrow_signs=0, arrow_entries_changed=0, arrow_entries_unclear=0,
-                           arrow_ms=0.0)
+                           arrow_ms=0.0, arrow_rechecks=0, arrow_recheck_upgrades=0,
+                           arrow_recheck_ms=0.0)
+        rechecker = None if a.no_arrow_recheck else arrows.Rechecker()
         print(f"[arrows] {arrow_clf.name}: unsure -> {a.arrow_unsure}, agree within "
               f"{a.arrow_agree_deg:g} deg, override none {a.arrow_override_none}")
     reader = SignReader(a.model, a.ollama_host, think=a.think,
@@ -315,6 +320,7 @@ def main():
     flog = open(os.path.join(a.debug_dir, "filter.jsonl"), "a")
     glog = open(os.path.join(a.debug_dir, "guide.jsonl"), "a")   # inputs and what they did
     llog = open(os.path.join(a.debug_dir, "legibility.jsonl"), "a")
+    rlog = open(os.path.join(a.debug_dir, "arrow_rechecks.jsonl"), "a")   # closer looks (arrows.Rechecker)
     rejected_dir = os.path.join(a.debug_dir, "rejected")
     os.makedirs(rejected_dir, exist_ok=True)
     sent_to_vlm = 0
@@ -396,18 +402,65 @@ def main():
         for e in changed:
             print(f"[arrows] track {tr.id}: {e['text']!r} {e['arrow_gemma']} -> {e['arrow']} "
                   f"({e['arrow_source']}, {e.get('arrow_rule')}, p={e.get('arrow_prob')})", flush=True)
+        if rechecker is not None:
+            rechecker.add(tr.id, entries, new, job["info"]["height_px"])
         return new, dict(ms=round(ms, 1), arrows=[x.as_dict() for x in found])
 
+    def recheck_arrows(frame):
+        """One read sign in view whose arrows weren't settled, now seen bigger: find its arrows
+        on this view and deliver any entry that became sure (arrows.Rechecker)."""
+        import arrows
+        from signfilter import ocr_engine, ocr_lines
+        nonlocal arrow_engine
+        seen = {tr.id: tr for tr in tracker.tracks if tr.last_t == frame.t and tr.last_crop is not None}
+        tid = rechecker.due({i: tr.last_info["height_px"] for i, tr in seen.items()})
+        rechecker.forget({tr.id for tr in tracker.tracks})
+        if tid is None:
+            return
+        tr = seen[tid]
+        h_before = rechecker.pending[tid].height
+        t0 = time.perf_counter()
+        arrow_engine = arrow_engine or ocr_engine()
+        lines = ocr_lines(arrow_engine, tr.last_crop)
+        new, found = arrows.apply(tr.last_crop, rechecker.gemma_entries(tid), lines, arrow_clf,
+                                  a.arrow_unsure, a.arrow_override_none,
+                                  None if a.arrow_agree_deg < 0 else a.arrow_agree_deg)
+        changed, entries = rechecker.update(tid, new, tr.last_info["height_px"])
+        ms = 1000 * (time.perf_counter() - t0)
+        arrow_stats["arrow_rechecks"] += 1
+        arrow_stats["arrow_recheck_ms"] += ms
+        rlog.write(json.dumps(dict(track=tid, t=frame.t, h_before=round(h_before, 1),
+                                   h=round(tr.last_info["height_px"], 1), ms=round(ms, 1),
+                                   changed=changed, arrows=[x.as_dict() for x in found],
+                                   entries=[{k: e.get(k) for k in ("text", "arrow", "arrow_gemma",
+                                                                   "arrow_source", "arrow_rule",
+                                                                   "arrow_prob")} for e in new]))
+                   + "\n")
+        rlog.flush()
+        if not changed:
+            return
+        arrow_stats["arrow_recheck_upgrades"] += len(changed)
+        for i in changed:
+            print(f"[arrows] track {tid} closer look: {entries[i]['text']!r} -> {entries[i]['arrow']} "
+                  f"(p={entries[i].get('arrow_prob')})", flush=True)
+        ocr_text = " | ".join(f"{t} ({c:.2f})" for t, c, *_ in lines)
+        deliver(tr, frame.t, entries, tr.last_info, ocr_text, None, "arrow-recheck",
+                found=dict(ms=round(ms, 1), arrows=[x.as_dict() for x in found]),
+                update=[entries[i] for i in changed])
+
     def deliver(tr, t, entries, info, ocr_text, raw, source, confirmed=True, outcome=None,
-                found=None):
-        """A sign's read (Gemma's, or plain OCR's for a door plate) -> guide, speech, logs."""
+                found=None, update=None):
+        """A sign's read (Gemma's, or plain OCR's for a door plate) -> guide, speech, logs.
+        `update`: the entries a closer look settled (the sign was delivered before)."""
         mount = mounting(info["theta"], info["frontality"])
         rel = heading.relative(tr.last_theta, tr.last_yaw)   # where it is NOW-ish
         sentence = describe(entries, rel, mount)
+        if update:
+            sentence = "Update: " + describe(update, rel, mount)
         decision = None
         if guide is not None and confirmed and entries:
             decision = guide.on_read(Read(tr.id, entries, t, rel, mount, ocr_text or None,
-                                          heading.value))
+                                          heading.value, update=bool(update)))
             sentence = decision.text
         said = sentence if confirmed else None
         log.write(json.dumps(dict(track=tr.id, t=t, source=source, entries=entries, raw=raw,
@@ -532,6 +585,8 @@ def main():
             submit(tr, frame.t)
         if plate_reader is not None:
             read_plates(frame)
+        if rechecker is not None:
+            recheck_arrows(frame)
         if legibility is not None:
             for tr in tracker.tracks:
                 if tr.last_t != frame.t or getattr(tr, "plate_read", False):

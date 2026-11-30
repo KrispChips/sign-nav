@@ -721,3 +721,89 @@ def apply(crop_bgr, entries, ocr_lines, clf: ArrowClassifier, unsure="gemma", ov
     found = find(crop_bgr, ocr_lines, clf)
     lay = layout(crop_bgr, ocr_lines, found)
     return apply_found(entries, ocr_lines, found, lay, unsure, override_none, agree_deg), found
+
+
+# ---------------------------------------------------------------- closer looks (phase 5)
+# A far arrow is small and blurry; the user keeps walking, so the same sign is seen again
+# bigger. After Gemma's read, a sign whose arrows weren't settled stays on a list; whenever
+# its current view is RECHECK_GAIN x bigger than at its last check, the arrows are found again
+# on that view (OCR + finder, no Gemma call) and the policy re-run on Gemma's entries.
+# Only upgrades count: an entry still open becomes the classifier's confident direction
+# (within the agreement angle, as in decide()). A re-check never turns a direction into
+# "unclear", and a conflict (classifier far from Gemma) stays one: seeing it again doesn't
+# tell a misread from a mispairing.
+
+OPEN_SOURCES = ("unclear", "gemma-unsure")    # an arrow found but not sure
+RECHECK_GAIN = 1.25
+RECHECK_MAX = 3
+
+
+def is_open(e) -> bool:
+    """An entry whose arrow a closer look could settle: the arrow found was unsure, or Gemma
+    gave a direction and no arrow was found for it."""
+    src = e.get("arrow_source")
+    if src in OPEN_SOURCES:
+        return True
+    return src == "gemma" and e.get("arrow_rule") is None and e.get("arrow_gemma", "none") != "none"
+
+
+@dataclass
+class _Pending:
+    gemma: list            # Gemma's entries (her arrows), the policy's input
+    final: list            # the entries as last delivered
+    height: float          # sign height (px) at the last check
+    checks: int = 0
+
+
+class Rechecker:
+    """Which read signs to look at again, and what a new look changes.
+
+      rc.add(track_id, gemma_entries, decided_entries, height_px)   # after a read
+      tid = rc.due({track_id: height_px, ...})     # signs in view now -> one to check, or None
+      changed, entries = rc.update(tid, apply(...)[0], height_px)   # indices upgraded, all entries
+      rc.forget(alive_ids)
+    """
+
+    def __init__(self, gain=RECHECK_GAIN, max_checks=RECHECK_MAX):
+        self.gain, self.max_checks = gain, max_checks
+        self.pending: dict = {}
+
+    def add(self, tid, gemma, final, height):
+        if any(is_open(e) for e in final):
+            self.pending[tid] = _Pending([dict(e) for e in gemma], [dict(e) for e in final], float(height))
+        else:
+            self.pending.pop(tid, None)
+
+    def due(self, heights: dict):
+        """The pending sign in view that grew most since its last check (by at least `gain`)."""
+        best = None
+        for tid, h in heights.items():
+            p = self.pending.get(tid)
+            if p is None or p.checks >= self.max_checks or h < self.gain * p.height:
+                continue
+            if best is None or h / p.height > best[0]:
+                best = (h / p.height, tid)
+        return best[1] if best else None
+
+    def update(self, tid, new_entries, height):
+        """A new look's decided entries (same order as Gemma's) -> (indices that upgraded,
+        the sign's entries now)."""
+        p = self.pending[tid]
+        p.checks += 1
+        p.height = float(height)
+        changed = []
+        for i, (old, new) in enumerate(zip(p.final, new_entries)):
+            if is_open(old) and new.get("arrow_source") == "classifier":
+                p.final[i] = dict(new, arrow_recheck=p.checks)     # settled
+                if new["arrow"] != old["arrow"]:
+                    changed.append(i)                              # ... and worth saying
+        if not any(is_open(e) for e in p.final) or p.checks >= self.max_checks:
+            del self.pending[tid]
+        return changed, [dict(e) for e in p.final]
+
+    def gemma_entries(self, tid):
+        return [dict(e) for e in self.pending[tid].gemma]
+
+    def forget(self, alive):
+        for tid in [t for t in self.pending if t not in alive]:
+            del self.pending[tid]

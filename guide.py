@@ -47,6 +47,7 @@ class Read:
     mount: str = "facing"
     ocr_text: Optional[str] = None
     heading: Optional[float] = None
+    update: bool = False     # a closer look refined this sign's arrows (arrows.Rechecker)
 
 
 @dataclass
@@ -356,11 +357,17 @@ class Guide:
         if cur is not None and level < cur.level and cur.way != "here":
             return self._note(read, m, f"less specific than the current instruction ({reason})")
         side = _side(way)
-        if cur is not None and level == cur.level and (
+        refined = (read.update and cur is not None and read.sign_id == cur.sign_id
+                   and way != cur.way)
+        if refined:
+            # the same sign, seen closer, points another way than we said (e.g. "ahead to the
+            # left" instead of "to the left"): say it, as an update
+            text, reason = f"Update: {text}", reason + "; arrow refined on a closer look"
+        elif cur is not None and level == cur.level and (
                 way == cur.way or read.sign_id == cur.sign_id
                 or (side is not None and side == _side(cur.way))):
             return self._note(read, m, "same as the current instruction")
-        if (cur is not None and level == cur.level and level <= MatchLevel.AREA
+        if (not refined and cur is not None and level == cur.level and level <= MatchLevel.AREA
                 and read.t - cur.t < COARSE_REPEAT_S):
             return self._note(read, m, "coarse direction changed again too soon (arrow noise?)")
         if self.user_side and side and side != self.user_side and not self.disagreement_said:
