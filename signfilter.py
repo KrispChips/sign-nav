@@ -107,18 +107,49 @@ def ocr_lines(engine, crop):
     return out
 
 
+def boosted_ocr_lines(engine, crop, side_len=OCR_SIDE_LEN):
+    """ocr_lines() on a contrast-equalised (CLAHE, OpenCV's usual 2.0 / 8x8) copy, enlarged up
+    to 2x when the crop is smaller than OCR's working size; boxes in the original crop's pixels."""
+    g = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) if crop.ndim == 3 else crop
+    s = min(2.0, side_len / max(1, max(g.shape[:2])))
+    if s > 1.0:
+        g = cv2.resize(g, None, fx=s, fy=s, interpolation=cv2.INTER_CUBIC)
+    else:
+        s = 1.0
+    g = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(g)
+    out = []
+    for t, c, b, chars in ocr_lines(engine, cv2.cvtColor(g, cv2.COLOR_GRAY2BGR)):
+        sc = lambda bb: None if bb is None else [v / s for v in bb]  # noqa: E731
+        out.append((t, c, sc(b), [(ch, sc(bb)) for ch, bb in chars]))
+    return out
+
+
 class OcrCheck:
-    def __init__(self, min_conf=0.6, min_chars=2, side_len=OCR_SIDE_LEN, engine=None):
+    def __init__(self, min_conf=0.6, min_chars=2, side_len=OCR_SIDE_LEN, engine=None, boost=True):
         self.engine = engine or ocr_engine(side_len)
         self.min_conf, self.min_chars = min_conf, min_chars
+        self.boost = boost        # second try on a contrast-boosted copy when nothing was read
+        self.boosted = False      # the last call's text came from that second try
         self.last_lines = []      # [(text, conf, box)] of the last call, for the arrow finder
 
     def __call__(self, crop):
         self.last_lines = ocr_lines(self.engine, crop)
+        self.boosted = False
+        n = self._count(self.last_lines)
+        if n == 0 and self.boost:
+            # Faint print (light grey on white, behind glass) gives OCR nothing at all: one more
+            # try on a contrast-equalised, enlarged copy. Only for crops with no text found, so
+            # signs that already read cost nothing extra. Boxes are mapped back to crop pixels.
+            lines = boosted_ocr_lines(self.engine, crop)
+            m = self._count(lines)
+            if m > 0:
+                self.last_lines, n, self.boosted = lines, m, True
         lines = [(t, c) for t, c, *_ in self.last_lines]
-        n = sum(len(re.findall(r"[0-9A-Za-z]", t)) for t, c in lines if c >= self.min_conf)
-        text = " | ".join(f"{t} ({c:.2f})" for t, c in lines)
+        text = " | ".join(f"{t} ({c:.2f})" for t, c in lines) + (" [boosted]" if self.boosted else "")
         return n >= self.min_chars, n, text
+
+    def _count(self, lines):
+        return sum(len(re.findall(r"[0-9A-Za-z]", t)) for t, c, *_ in lines if c >= self.min_conf)
 
 
 class ClipCheck:
