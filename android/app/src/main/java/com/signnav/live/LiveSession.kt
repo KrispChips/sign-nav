@@ -58,10 +58,10 @@ object LiveSession {
         AppLog.e("could not open the servers' ports: ${e.message}", e)
       }
     }.start()
-    glasses = Glasses(scope, frames, { y ->
+    glasses = Glasses(scope, frames, { y, m ->
       val v = if (invertYaw) -y else y
       yawDeg = v
-      yawServer?.publish(v)
+      yawServer?.publish(v, m)
     }, { event, direction ->
       sendEvent(event, if (direction != null) mapOf("direction" to direction) else emptyMap())
     }).also { it.start(quality, streamFps) }

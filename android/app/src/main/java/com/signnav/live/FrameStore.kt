@@ -17,6 +17,7 @@ class FrameStore {
 
   private val lock = Object()
   private var jpeg: ByteArray? = null
+  private var stampMs = 0L          // phone wall time the frame was decoded (same clock as yaw "t")
   private var seq = 0L
   private var lastEncodeNs = 0L
 
@@ -31,6 +32,7 @@ class FrameStore {
   fun offer(image: Image) {
     decodedFrames++
     val now = System.nanoTime()
+    val wallMs = System.currentTimeMillis()
     if (now - lastEncodeNs < (1e9 / maxFps).toLong()) return
     lastEncodeNs = now
     val crop = image.cropRect
@@ -46,6 +48,7 @@ class FrameStore {
     encodedFrames++
     synchronized(lock) {
       jpeg = bytes
+      stampMs = wallMs
       seq++
       lock.notifyAll()
     }
@@ -63,6 +66,9 @@ class FrameStore {
       return jpeg to seq
     }
   }
+
+  /** Phone wall time (ms) of the frame [next] last returned with this [seq], or 0. */
+  fun stampOf(seqWanted: Long): Long = synchronized(lock) { if (seq == seqWanted) stampMs else 0L }
 
   fun latest(): ByteArray? = synchronized(lock) { jpeg }
 

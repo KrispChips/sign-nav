@@ -113,7 +113,11 @@ class MjpegServer(private val frames: FrameStore, port: Int = 8080) : TcpServer(
       val (jpeg, seq) = frames.next(seen)
       if (jpeg == null || seq == seen) continue
       seen = seq
-      out.write("--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpeg.size}\r\n\r\n".toByteArray())
+      // X-Time: phone wall time (s) the frame was decoded, same clock as the yaw lines' "t"
+      // (record.py lines frames and motion up with it; players ignore the header)
+      val stamp = frames.stampOf(seq)
+      out.write(("--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpeg.size}\r\n" +
+          (if (stamp > 0) "X-Time: ${stamp / 1000.0}\r\n" else "") + "\r\n").toByteArray())
       out.write(jpeg)
       out.write("\r\n".toByteArray())
       out.flush()
@@ -243,7 +247,10 @@ class SpeechServer(context: Context, port: Int = 9002) : TcpServer(port, "speech
 
 /**
  * tcp :9003: head yaw lines {"yaw_deg": <deg, + = turning right>, "t": <unix s>} to every
- * connected PC (sign-nav: --imu-from <phone>:9003).
+ * connected PC (sign-nav: --imu-from <phone>:9003), one per glasses motion sample. With a
+ * [MotionReading] the line also carries the raw sample (SDK units) for recordings and step
+ * detection: "ts" sensor time (s), "acc_v" (acceleration along gravity minus gravity, + = up),
+ * "acc", "gyro", "mag" [x, y, z], "quat" [w, x, y, z]. Readers ignore fields they don't know.
  */
 class YawServer(port: Int = 9003) : TcpServer(port, "yaw") {
   override fun handle(client: Socket) {
@@ -252,10 +259,25 @@ class YawServer(port: Int = 9003) : TcpServer(port, "yaw") {
     while (input.read() >= 0) { /* ignore */ }
   }
 
-  fun publish(yawDeg: Double) {
+  fun publish(yawDeg: Double, m: MotionReading? = null) {
     if (clients.isEmpty()) return
-    val line = "{\"yaw_deg\":${"%.2f".format(Locale.US, yawDeg)},\"t\":${System.currentTimeMillis() / 1000.0}}\n"
-        .toByteArray()
+    val sb = StringBuilder()
+    sb.append("{\"yaw_deg\":").append("%.2f".format(Locale.US, yawDeg))
+        .append(",\"t\":").append(System.currentTimeMillis() / 1000.0)
+    if (m != null) {
+      sb.append(",\"ts\":").append("%.4f".format(Locale.US, m.sensorNs / 1e9))
+      m.accV?.let { sb.append(",\"acc_v\":").append("%.4f".format(Locale.US, it)) }
+      fun vec(name: String, v: FloatArray?) {
+        if (v == null) return
+        sb.append(",\"").append(name).append("\":[")
+            .append(v.joinToString(",") { "%.5f".format(Locale.US, it) }).append("]")
+      }
+      vec("acc", m.acc)
+      vec("gyro", m.gyro)
+      vec("mag", m.mag)
+      vec("quat", m.quat)
+    }
+    val line = sb.append("}\n").toString().toByteArray()
     for (c in clients) {
       try {
         c.getOutputStream().write(line)

@@ -4,7 +4,10 @@ Serves the same three things the app does (docs/LIVE.md):
   http://<host>:8080/frames.mjpg   a video file played in real time as MJPEG (looped)
   tcp :9002                        prints every sentence main.py sends, as the phone would
                                    speak it (dropping ones that waited past their ttl_s)
-  tcp :9003                        yaw lines {"yaw_deg": ...}: 0, or a slow sweep (--yaw-sweep)
+  tcp :9003                        motion lines at 60 Hz like the app's: {"yaw_deg": 0 or a slow
+                                   sweep (--yaw-sweep), "t", "ts", "acc_v", "acc", "gyro", "quat"}
+                                   with a 1.8 Hz walking bob in the acceleration
+Frames carry the app's X-Time header (phone time they were made), as record.py expects.
 
 Type to play the user (sent back on :9002 like the app does): a line is recognised speech
 ("read it", "I usually go left"); "!button", "!select", "!capture", "!nav left" are the
@@ -30,7 +33,7 @@ class Latest:
     """The newest JPEG, with a counter so each client sends each frame once."""
 
     def __init__(self):
-        self.jpeg, self.n, self.done = None, 0, False
+        self.jpeg, self.n, self.done, self.stamp = None, 0, False, 0.0
         self.cond = threading.Condition()
 
     def finish(self):
@@ -40,7 +43,7 @@ class Latest:
 
     def put(self, jpeg):
         with self.cond:
-            self.jpeg, self.n = jpeg, self.n + 1
+            self.jpeg, self.n, self.stamp = jpeg, self.n + 1, time.time()
             self.cond.notify_all()
 
     def wait(self, seen, timeout=5.0):
@@ -110,7 +113,8 @@ def mjpeg_handler(latest):
                         continue
                     seen = seen2
                     self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
-                                     + str(len(jpeg)).encode() + b"\r\n\r\n" + jpeg + b"\r\n")
+                                     + str(len(jpeg)).encode() + b"\r\nX-Time: "
+                                     + f"{latest.stamp:.3f}".encode() + b"\r\n\r\n" + jpeg + b"\r\n")
             except (BrokenPipeError, ConnectionResetError):
                 print(f"[mjpeg] client {self.client_address[0]} left", flush=True)
     return Handler
@@ -179,9 +183,12 @@ class YawHandler(socketserver.StreamRequestHandler):
             while True:
                 t = time.time() - t0
                 yaw = self.sweep * math.sin(2 * math.pi * t / 8.0)
-                self.wfile.write((json.dumps({"yaw_deg": round(yaw, 2), "t": round(time.time(), 3)})
-                                  + "\n").encode())
-                time.sleep(0.05)
+                bob = 1.5 * math.sin(2 * math.pi * 1.8 * t)        # walking: ~1.8 steps/s, m/s^2
+                self.wfile.write((json.dumps({
+                    "yaw_deg": round(yaw, 2), "t": round(time.time(), 3), "ts": round(t, 4),
+                    "acc_v": round(bob, 4), "acc": [0.0, round(9.81 + bob, 4), 0.0],
+                    "gyro": [0.0, 0.0, 0.0], "quat": [1.0, 0.0, 0.0, 0.0]}) + "\n").encode())
+                time.sleep(1 / 60)
         except (BrokenPipeError, ConnectionResetError):
             print("[imu] PC disconnected", flush=True)
 

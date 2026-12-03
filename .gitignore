@@ -24,3 +24,4 @@ vlm_eval_v*
 plate_timing/
 tests/fixtures/
 notebooks/prompt_playground.ipynb
+recordings/

@@ -93,6 +93,65 @@ class ImuTrack:
         return float(np.interp(t, self.t, self.yaw))
 
 
+def is_recording(path) -> bool:
+    """A record.py folder (frames.csv + frames.mjpeg + motion.jsonl)."""
+    return os.path.isdir(str(path)) and os.path.exists(os.path.join(str(path), "frames.csv"))
+
+
+def _recording_index(folder):
+    with open(os.path.join(folder, "frames.csv"), newline="") as f:
+        rows = [(float(r["t"]), int(r["offset"]), int(r["size"])) for r in csv.DictReader(f)]
+    if not rows:
+        raise SystemExit(f"{folder}: no frames")
+    return rows
+
+
+class RecordedImu:
+    """Head yaw from a record.py folder, on its frames' clock: t = 0 at the first frame
+    (both are phone time). `gyro_sign` as for the live link."""
+
+    def __init__(self, folder, gyro_sign=1.0):
+        t0 = _recording_index(folder)[0][0]
+        t, yaw = [], []
+        path = os.path.join(folder, "motion.jsonl")
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                for line in f:
+                    if line.strip():
+                        m = json.loads(line)
+                        if m.get("yaw_deg") is not None:
+                            t.append(float(m["t"]) - t0)
+                            yaw.append(float(m["yaw_deg"]))
+        if not t:
+            raise SystemExit(f"{folder}: no yaw recorded")
+        t, yaw = np.array(t), np.array(yaw)
+        order = np.argsort(t)
+        self.t = t[order]
+        self.yaw = gyro_sign * np.degrees(np.unwrap(np.radians(yaw[order])))
+
+    def yaw_at(self, t):
+        return float(np.interp(t, self.t, self.yaw))
+
+
+def recording_frames(folder, camera, imu=None, fps=5.0):
+    """Frames of a record.py folder at about `fps` (t from the phone's frame times, 0 at the
+    first frame), like video_frames for a file."""
+    rows = _recording_index(folder)
+    t0, next_t, step = rows[0][0], 0.0, 1.0 / fps
+    with open(os.path.join(folder, "frames.mjpeg"), "rb") as fh:
+        for t_abs, off, size in rows:
+            t = t_abs - t0
+            if t + 1e-6 < next_t:
+                continue
+            fh.seek(off)
+            img = cv2.imdecode(np.frombuffer(fh.read(size), np.uint8), cv2.IMREAD_COLOR)
+            if img is None:
+                continue
+            next_t = max(next_t + step, t)
+            img, K = camera(img)
+            yield Frame(img, t, K, imu.yaw_at(t) if imu is not None else None)
+
+
 class UdpImu:
     """Live yaw from UDP JSON packets like {"yaw_deg": 12.3}. Returns the latest value."""
 
@@ -193,6 +252,9 @@ def _live_frames(src, camera, imu, step, reconnect=True, retry_s=2.0):
 def video_frames(source, camera, imu=None, fps=5.0, reconnect=True):
     """Yields undistorted Frames at about `fps` from a file, URL or webcam index. Live
     sources are waited for and reconnected (see _live_frames)."""
+    if is_recording(source):
+        yield from recording_frames(source, camera, imu, fps)
+        return
     src = int(source) if str(source).isdigit() else source
     live = not os.path.isfile(str(source))
     step = 1.0 / fps

@@ -42,7 +42,7 @@ import kotlinx.coroutines.launch
 class Glasses(
     private val scope: CoroutineScope,
     private val frames: FrameStore,
-    private val onYaw: (Double) -> Unit,
+    private val onYaw: (Double, MotionReading) -> Unit,
     /** A glasses gesture as a link event: "select", "capture", "button", "nav" (+ direction). */
     private val onInputEvent: (String, String?) -> Unit = { _, _ -> },
 ) {
@@ -177,8 +177,9 @@ class Glasses(
     dec.decodeFrame(bytes, frame.presentationTimeUs)
   }
 
-  private fun attachMotion(s: DeviceSession) {
-    s.addMotion(MotionConfiguration(samplingRate = MotionSamplingRate.HZ_30))
+  private fun attachMotion(s: DeviceSession, rate: MotionSamplingRate = MotionSamplingRate.HZ_60) {
+    // 60 Hz for step detection (step 2 memory); 30 Hz if the glasses refuse it
+    s.addMotion(MotionConfiguration(samplingRate = rate))
         .onSuccess { m ->
           motion = m
           jobs += scope.launch(Dispatchers.IO) { m.samples.collect { onMotion(it) } }
@@ -191,9 +192,15 @@ class Glasses(
           jobs += scope.launch {
             m.errors.collect { e -> if (e != null) AppLog.e("motion: ${e.description}") }
           }
+          AppLog.i("motion at $rate")
           m.start()
         }
         .onFailure { e, _ ->
+          if (rate != MotionSamplingRate.HZ_30) {
+            AppLog.e("motion at $rate refused (${e.description}); trying 30 Hz")
+            attachMotion(s, MotionSamplingRate.HZ_30)
+            return@onFailure
+          }
           motionState = "unavailable"
           AppLog.e("motion unavailable (no yaw; streaming continues): ${e.description}")
         }
@@ -301,7 +308,16 @@ class Glasses(
         g?.let { doubleArrayOf(it.x.toDouble(), it.y.toDouble(), it.z.toDouble()) },
         sample.timestampNs,
     ) ?: return
-    onYaw(y)
+    val o = sample.orientation
+    val mg = sample.magnetometer
+    onYaw(y, MotionReading(
+        sensorNs = sample.timestampNs,
+        accV = yaw.lastAccV,
+        acc = a?.let { floatArrayOf(it.x, it.y, it.z) },
+        gyro = g?.let { floatArrayOf(it.x, it.y, it.z) },
+        mag = mg?.let { floatArrayOf(it.x, it.y, it.z) },
+        quat = o?.let { floatArrayOf(it.w, it.x, it.y, it.z) },
+    ))
   }
 
   fun resetYaw() = yaw.reset()
@@ -329,6 +345,18 @@ class Glasses(
   }
 }
 
+/** One glasses motion sample as sent to the PC with the yaw (raw values, the SDK's units). */
+class MotionReading(
+    val sensorNs: Long,
+    /** Acceleration along gravity, gravity removed (+ = up): the step signal. */
+    val accV: Double?,
+    val acc: FloatArray?,
+    val gyro: FloatArray?,
+    val mag: FloatArray?,
+    /** Fused orientation, w x y z. */
+    val quat: FloatArray?,
+)
+
 /**
  * Head yaw from the glasses' IMU without knowing its axis convention (the SDK doesn't
  * document it): gravity comes from the low-passed accelerometer, and the gyroscope's rate
@@ -339,8 +367,12 @@ class Glasses(
  */
 class YawEstimator {
   private val g = DoubleArray(3)
+  /** Latest acceleration along the gravity estimate, minus gravity (+ = up); null before any. */
+  @Volatile var lastAccV: Double? = null
+    private set
   private var hasG = false
   private var lastNs = 0L
+  private var lastAccNs = 0L
   @Volatile var yawDeg = 0.0
     private set
 
@@ -354,8 +386,15 @@ class YawEstimator {
         acc.copyInto(g)
         hasG = true
       } else {
-        for (i in 0..2) g[i] = 0.95 * g[i] + 0.05 * acc[i]
+        // time-based (0.65 s), so the gravity estimate follows steps no more at 60 Hz than at
+        // 30 Hz, where this is the old per-sample 0.05
+        val dt = if (lastAccNs != 0L) ((tNs - lastAccNs) / 1e9).coerceIn(0.0, 0.2) else 1.0 / 30
+        val k = (dt / 0.65).coerceAtMost(1.0)
+        for (i in 0..2) g[i] = (1 - k) * g[i] + k * acc[i]
       }
+      lastAccNs = tNs
+      val gn = sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2])
+      if (gn > 1e-3) lastAccV = (acc[0] * g[0] + acc[1] * g[1] + acc[2] * g[2]) / gn - gn
     }
     if (gyro == null || !hasG) return null
     val n = sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2])

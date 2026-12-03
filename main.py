@@ -19,7 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 import cv2
 
 from direction import Heading, describe, mounting
-from sources import Camera, ImuTrack, UdpImu, video_frames
+from sources import Camera, ImuTrack, RecordedImu, UdpImu, is_recording, video_frames
 from tracker import Tracker
 
 
@@ -134,7 +134,7 @@ def main():
         except (AttributeError, ValueError):
             pass
     ap = argparse.ArgumentParser()
-    ap.add_argument("--source", required=True, help="video file, rtsp/http URL, or webcam index")
+    ap.add_argument("--source", required=True, help="video file, record.py folder, rtsp/http URL, or webcam index")
     ap.add_argument("--calib", help="calibration .npz from calibrate.py")
     ap.add_argument("--hfov", type=float, default=100.0, help="horizontal FOV if no calib")
     ap.add_argument("--imu", help="IMU CSV (t,yaw_deg or t,gyro_z)")
@@ -247,7 +247,8 @@ def main():
     from live import PhoneSpeaker, TcpImu, parse_addr
     imu = (ImuTrack(a.imu, a.imu_offset, a.gyro_sign) if a.imu else
            UdpImu(a.udp_imu) if a.udp_imu else
-           TcpImu(parse_addr(a.imu_from, 9003), a.gyro_sign) if a.imu_from else None)
+           TcpImu(parse_addr(a.imu_from, 9003), a.gyro_sign) if a.imu_from else
+           RecordedImu(a.source, a.gyro_sign) if is_recording(a.source) else None)
     camera = Camera(a.calib, a.hfov)
     detector = SignDetector(box_thr=a.box_thr,
                             distractors=() if a.no_distractor_prompts else DISTRACTORS)
@@ -605,7 +606,7 @@ def main():
     from pipeline import DepthThread, FrameHub
     depth_fps = a.depth_fps or a.fps
     threaded = watcher is not None and not a.no_depth_thread
-    live = not os.path.isfile(str(a.source))
+    live = not (os.path.isfile(str(a.source)) or is_recording(a.source))
     frames = video_frames(a.source, camera, imu, max(a.fps, depth_fps) if threaded else a.fps,
                           reconnect=not a.no_reconnect)
     depth_thread, depth_backlog = None, []

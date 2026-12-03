@@ -20,7 +20,10 @@ inbound firewall rules.
 | | `http://<phone>:8080/snapshot.jpg`, `http://<phone>:8080/` | one frame / a page to check it in a browser |
 | speech | `tcp <phone>:9002`, PC → phone | one JSON line per sentence: `{"text": "...", "kind": "sign"\|"place", "t": <unix s>, "ttl_s": 10\|3}` |
 | user input | same `tcp <phone>:9002` link, phone → PC | one JSON line per input: `{"event": "speech", "text": "read it", "t": <unix s>, "partial": "true"|"false", "utt": "<n>"}` (voice: partial results while the user talks and the final one after a pause, same `utt`; a command in a partial (read / repeat / stop) is acted on at once and the rest of that utterance ignored), `{"event": "button"}` (the app's **Read it** button), `{"event": "select"}`, `{"event": "capture", "direction": "short_press"}`, `{"event": "nav", "direction": "left"}` (glasses gestures, DAT Inputs). Unknown events are ignored. |
-| head yaw | `tcp <phone>:9003`, phone → PC | JSON lines ~30/s: `{"yaw_deg": <deg, + = turning right>, "t": <unix s>}` |
+| head yaw | `tcp <phone>:9003`, phone → PC | JSON lines, one per glasses motion sample (60/s, 30/s if the glasses refuse 60): `{"yaw_deg": <deg, + = turning right>, "t": <unix s>}` plus the raw sample: `"ts"` (sensor s), `"acc_v"` (acceleration along gravity minus gravity, + = up: the step signal), `"acc"`, `"gyro"`, `"mag"` `[x, y, z]`, `"quat"` `[w, x, y, z]` (SDK units). Readers ignore fields they don't know. |
+
+Each MJPEG part also carries `X-Time: <unix s>`, the phone time the frame was decoded (same
+clock as the yaw lines' `"t"`), so recordings line frames and motion up without the network delay.
 
 Start-up: once everything is loaded (and the phone is connected), `main.py` asks "Where would
 you like to go?". The user says a room number, a name ("Radiology", "Dr Tan's office") or both;
@@ -116,10 +119,40 @@ only if you also want silence on the PC: with `--speak-to` the PC never speaks i
   python main.py --source http://localhost:8080/frames.mjpg --speak-to localhost:9002 --imu-from localhost:9003 --hfov 70
   ```
 
+## Recording a walk (for replays)
+
+`record.py` saves everything the phone sends, on one clock, into a folder that `main.py`
+replays like a video (with the yaw): the step-2 memory is developed on these
+(docs/step2-memory.md). Needs the phone app from 2026-12-03 or later (older ones send no
+acceleration or frame times; `record.py` warns).
+
+1. Install the new app on the phone (section 1), start it and the glasses stream as usual.
+2. On the PC (same addresses as for `main.py`):
+   ```powershell
+   python record.py --phone <phone> --note "research building, entrance to 014-190"
+   ```
+   The glasses say "Recording started." Every 5 s the PC prints frames/s, motion/s (should be
+   ~60), yaw and the number of inputs. If motion stays at 0, see Troubleshooting (Motion).
+3. Walk the route normally. **At each junction or turn, press Read it in the app or say
+   "mark"**: the marks (logged with their times) make labelling the route afterwards easy.
+   Turn your head as little or as much as you normally would.
+4. Ctrl+C on the PC: the glasses say "Recording stopped." and a summary is printed.
+   ```powershell
+   python record.py info recordings\<folder>                 # summary again
+   python record.py export recordings\<folder> --video check.mp4   # watch it, time + yaw drawn on
+   python main.py --source recordings\<folder> --hfov 70 --no-tts --out-video replay.mp4
+   ```
+Recordings are kept out of git (`recordings/`). It can run next to a live `main.py`.
+
+With `adb forward` to `localhost`: a running Jupyter kernel can happen to hold 127.0.0.1:9002
+or :9003 (its ports are random), and then the forward or the recorder talks to it instead.
+Close the notebook, or use the phone's Tailscale address.
+
 ## Without the phone: the fake phone
 
-`tools/fake_phone.py` serves a video file the same way (MJPEG on :8080, prints the sentences
-it receives on :9002, sends yaw on :9003), to test the PC side:
+`tools/fake_phone.py` serves a video file the same way (MJPEG on :8080 with `X-Time`, prints the
+sentences it receives on :9002, sends 60/s motion lines on :9003 with a simulated walking bob),
+to test the PC side (also `record.py`):
 
 ```powershell
 python tools/fake_phone.py walk.mp4
