@@ -103,6 +103,18 @@ _FACING = {"up": 0, "left": -90, "right": 90, "up-left": -45, "up-right": 45,
 UNCLEAR_PHRASE = "arrow not clear yet"
 
 
+def arrow_angle(arrow, rel, mount):
+    """Where a sign's arrow points, as an angle relative to the heading (+ = right), or None
+    when it has no agreed meaning (none / unclear / up-down on a side wall). Same rules as
+    arrow_phrase(), as a number for the step-2 memory."""
+    look = _reader_dir(rel, mount)
+    if look == 0.0:
+        return float(_FACING[arrow]) if arrow in _FACING else None
+    if arrow in _HORIZ:
+        return wrap(look + _HORIZ[arrow])
+    return None
+
+
 def arrow_phrase(arrow, rel, mount):
     if arrow == "none":
         return None
