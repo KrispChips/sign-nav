@@ -5,8 +5,10 @@
   python tools/memory_replay.py --yaw data/walk_yaw.csv --events data/walk_events.json \
       --sketch graph.png
 
-Yaw is smoothed like main.py's heading (direction.Heading). Signs and room plates are not fed
-yet (work item 3). The sketch places nodes by walking time x --speed (no steps yet), so lengths
+  python tools/memory_replay.py --yaw data/walk_yaw.csv --events data/walk_events.json       --reads data/walk_run/reads.jsonl --goal 014-190 --sketch graph.png
+
+Yaw is smoothed like main.py's heading (direction.Heading). With --reads (main.py's
+<debug-dir>/reads.jsonl) and --goal, read signs vote for exits and room plates go on edges. The sketch places nodes by walking time x --speed (no steps yet), so lengths
 are rough; directions are the snapped map directions."""
 import argparse
 import csv
@@ -20,9 +22,16 @@ from direction import Heading  # noqa: E402
 from memory import Memory  # noqa: E402
 
 
-def build(yaw_rows, events, tau=1.5, rate=10.0):
+def build(yaw_rows, events, tau=1.5, rate=10.0, reads=(), goal=None):
     m, h = Memory(), Heading(tau)
-    evs = sorted(events, key=lambda e: e["t"])
+    target = rule = None
+    if goal:
+        from roomid import rule_for_goal
+        from targets import parse_target
+        rule = rule_for_goal(goal)
+        target = parse_target(goal, rule)
+    evs = sorted([dict(e, _src="place") for e in events] + [dict(r, _src="read") for r in reads],
+                 key=lambda e: e["t"])
     k, next_t = 0, 0.0
     for t, y in yaw_rows:
         h.update(y, t)
@@ -31,12 +40,26 @@ def build(yaw_rows, events, tau=1.5, rate=10.0):
             k += 1
             if m.cur_node is None:
                 m.start(e["t"], h.value)
-            m.place(e["t"], e["kind"], e.get("side"))
+            if e["_src"] == "place":
+                m.place(e["t"], e["kind"], e.get("side"))
+            elif target is not None:
+                feed_read(m, e, target, rule)
         if t + 1e-9 < next_t:
             continue
         next_t = t + 1.0 / rate
         m.heading(t, h.value)
     return m
+
+
+def feed_read(m, r, target, rule):
+    from memory import entries_from_read
+    signs, rooms = entries_from_read(r.get("entries", []), r.get("rel", 0.0), r.get("mount", "facing"),
+                                     target, rule, r.get("ocr_text"))
+    if signs:
+        m.sign(r["t"], signs, sign_id=r.get("track"))
+    side = "right" if r.get("rel", 0.0) >= 0 else "left"
+    for text, value in rooms:
+        m.room(r["t"], text, value, side)
 
 
 def sketch(m, path, speed=1.2):
@@ -85,6 +108,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--yaw", required=True, help="CSV t,yaw_deg")
     ap.add_argument("--events", required=True, help="intersection_replay.py --json output")
+    ap.add_argument("--reads", help="main.py <debug-dir>/reads.jsonl")
+    ap.add_argument("--goal", help="the goal the reads are matched against (needed with --reads)")
     ap.add_argument("--sketch")
     ap.add_argument("--json")
     a = ap.parse_args(argv)
@@ -92,13 +117,21 @@ def main(argv=None):
         rows = [(float(r["t"]), float(r["yaw_deg"])) for r in csv.DictReader(f)]
     with open(a.events, encoding="utf-8") as f:
         events = json.load(f)["events"]
-    m = build(rows, events)
+    reads = []
+    if a.reads:
+        with open(a.reads, encoding="utf-8") as f:
+            reads = [json.loads(l) for l in f if l.strip()]
+    m = build(rows, events, reads=reads, goal=a.goal)
     for e in m.log:
         print("  ", e)
     print(f"{len(m.nodes)} nodes, {len(m.edges)} edges")
     for e in m.edges:
         print(f"   edge {e.id}: {e.a}->{e.b} dir {e.dir:+.0f} {e.kind}{' walked' if e.walked else ' seen'}"
               f" t={e.t_start if e.t_start is None else round(e.t_start, 1)}..{e.t_end if e.t_end is None else round(e.t_end, 1)}")
+        for lab in sorted(e.labels.values(), key=lambda l: -l.votes):
+            print(f"        {lab.votes}x {lab.text!r}" + (f"  [goal: {lab.goal_level}]" if lab.goal_level else ""))
+        if e.rooms:
+            print("        rooms: " + ", ".join(f"{r.text} ({r.side})" for r in e.rooms))
     if a.sketch:
         sketch(m, a.sketch)
         print("sketch:", a.sketch)

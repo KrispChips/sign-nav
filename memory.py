@@ -405,3 +405,41 @@ class Memory:
                         t=[e.t_start, e.t_end], steps=e.steps,
                         labels={k: dict(votes=v.votes, goal=v.goal_level) for k, v in e.labels.items()},
                         rooms=[r.text for r in e.rooms]) for e in self.edges])
+
+
+# ---------------------------------------------------------------- from step 1's sign reads
+
+def entries_from_read(entries, rel, mount, target, rule, ocr_text=None, context=None):
+    """A read sign (step 1: Gemma entries, where it is `rel`, `mount`) -> (signs, rooms) for
+    Memory.sign() / Memory.room(): signs = [(text, arrow angle or None, goal level or None)],
+    rooms = [(text, number or None)] for entries naming a room without an arrow (door plates,
+    room signs). Goal levels come from step 1's matcher (EXACT, RANGE, ...); an entry that
+    contradicts the goal (other building, other floor) gets none; building matches count only
+    until the user is inside the goal's building, floor matches only from another floor
+    (`context`: step 1's matcher.Context, what is known about where the user is)."""
+    from direction import arrow_angle
+    from matcher import MatchLevel, match_sign
+    m = match_sign(target, entries, rule, ocr_text, context)
+    signs, rooms = [], []
+    for r in m.results:
+        e = r.entry
+        text = e.source or e.raw
+        level = r.level.name if r.level > MatchLevel.NONE and not r.contradiction else None
+        # A building match is a direction only until the user is inside the goal's building
+        # (then every sign there carries it, pointing every way); a floor match only when the
+        # user is known to be on another floor.
+        ctx = context
+        if r.level == MatchLevel.BUILDING and ctx is not None and ctx.user_building is not None                 and ctx.user_building == (target.building or (target.room.building if target.room else None)):
+            level = None
+        if r.level == MatchLevel.FLOOR and (ctx is None or ctx.user_floor is None
+                                            or ctx.user_floor == getattr(target, "floor", None)):
+            level = None
+        if e.arrow in (None, "none", "unclear"):
+            if e.rooms and not e.ranges:
+                rid = e.rooms[0]
+                rooms.append((rid.text, rid.key[-1] if rid.key else None))
+            else:
+                signs.append((text, None, level))
+            continue
+        signs.append((text, arrow_angle(e.arrow, rel, mount), level))
+    return signs, rooms

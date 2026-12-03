@@ -146,3 +146,44 @@ def test_axes_independent_of_gyro_offset(start_yaw):
     t = turn(m, t, start_yaw, start_yaw + 90)
     walk(m, t, t + 4.0, start_yaw + 90)
     assert [e.dir for e in m.edges if e.walked] == [0, 90]
+
+
+def _goal(goal="014-190"):
+    from roomid import rule_for_goal
+    from targets import parse_target
+    rule = rule_for_goal(goal)
+    return parse_target(goal, rule), rule
+
+
+def test_entries_from_read_levels_and_plates():
+    from memory import entries_from_read
+    target, rule = _goal()
+    signs, rooms = entries_from_read(
+        [{"text": "014-190", "arrow": "left"}, {"text": "Building 14", "arrow": "right"},
+         {"text": "Restrooms", "arrow": "up"}],
+        rel=0.0, mount="facing", target=target, rule=rule)
+    by = {t: (a, lvl) for t, a, lvl in signs}
+    assert by["014-190"] == (-90.0, "EXACT")
+    assert by["Building 14"] == (90.0, "BUILDING")    # not inside building 14 yet: a direction
+    from matcher import Context
+    signs, _ = entries_from_read([{"text": "Building 14", "arrow": "right"}], 0.0, "facing",
+                                 target, rule, context=Context(user_building=14))
+    assert signs[0][2] is None                         # inside it: context only
+    assert by["Restrooms"] == (0.0, None)
+    signs, rooms = entries_from_read([{"text": "014-188", "arrow": "none"}], 60.0, "wall", target, rule)
+    assert rooms == [("014-188", 188)] and not signs
+
+
+def test_read_into_graph_end_to_end():
+    from memory import entries_from_read
+    target, rule = _goal()
+    m = Memory()
+    m.start(0.0, 0.0)
+    t = walk(m, 0.1, 4.0, 0.0)
+    signs, _ = entries_from_read([{"text": "014-190", "arrow": "left"}], 0.0, "facing", target, rule)
+    m.sign(t, signs, sign_id=3)
+    t = walk(m, t, t + 3.0, 0.0)
+    m.place(t, "hallway", "left")
+    best = m.latest_goal_sign()
+    assert best[1] == -90 and best[2].goal_level == "EXACT"
+    assert m.ways_out()[0].rel == -90
