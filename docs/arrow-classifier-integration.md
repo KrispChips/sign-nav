@@ -174,3 +174,39 @@ If the finder misses the bar while oracle boxes work, go to the v2 detector befo
 ## 6. Out of scope (later)
 Pictogram classifier (same pattern: find icons, classify, name the place; `via` qualifiers),
 the v2 detector, fine-tuning Gemma (sign-sim Phase 7 check 2 retry).
+
+## 7. Small arrows on real signs (2026-12-02, DEV data only)
+
+Real DEV set: the 22 sign-sim reference photos, 28 hand-boxed wayfinding arrows (21 up, 4 left,
+3 right, no diagonals), via `tools/dev_photo_arrows.py` (Grounding DINO crops as the app makes
+them; DINO missed the sign around 7 of the 28 arrows). SiGNgapore2D was not touched.
+
+- Shrinking crops tests nothing: the detector letterboxes every crop to 640, so what decides a
+  find is the arrow's size *at the detector input*. On wide signs most of that square is padding:
+  21% of SiGNgapore2D arrows (labels only) are < 20 px there, our dev arrows 36-54 px. "wide"
+  crops (more real photo around the sign) recreate that.
+- **Rect input** (`ArrowDetector(text_target=45)`, dynamic-shape ONNX): crop scaled so the median
+  OCR text line is 45 px, padded only to the stride, longer side <= 1280. Arrows are ~1.36x the
+  text-line height (1.09-1.65). Crops without OCR text fall back to the square letterbox.
+- **Scale-match augmentation** (sign-sim `make_arrowdet_dataset.py --scale-match 0.5`, after
+  Yu et al., WACV 2020): half the arrow signs get a wider, lower-resolution view so the median
+  arrow is 8-30 px at the 640 input. arrowdet_v2 = same seeds as v1 with it on (arrows < 20 px at
+  input: 8.5% -> 37.5%).
+
+Found, at 0.25 (directions: 0 wrong in every setting):
+
+| arrow px at input | v1 square | v1 rect | v2 square | v2 rect |
+|---|---|---|---|---|
+| 14 (wide) | 48% | 86% | 76% | 100% |
+| 20 (wide) | 95% | 100% | 98% | 100% |
+| 28 (wide) | 97% | 100% | 97% | 100% |
+| distinct false-arrow spots | - | 4 | - | 13 |
+
+Lowering v1's threshold to 0.05 only lifted 14 px to 62%: resolution, not threshold. v2's false
+arrows: 6 map arrows (north arrows, "Guest Entrance" legend/markers - sign-sim draws no maps),
+3 room numbers at 8-12 px, 4 one-offs. Synthetic dev b00-b09: v1 = v2 (772/774 right, 0 false).
+
+**Parked** (user, 2026-12-02: demo first; the arrow step stays OFF by default). Next, together
+with reading building maps: sign-sim draws maps/legends/north arrows as unlabelled negatives ->
+arrowdet_v2.1, then conditional tiling for crops without OCR text, then score once on
+SiGNgapore2D (finder, vlm_eval, E4) and the held-out venue.

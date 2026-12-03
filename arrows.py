@@ -88,7 +88,13 @@ class Arrow:
 class ArrowClassifier:
     """The exported classifier: (image, glyph boxes) -> class probabilities."""
 
-    def __init__(self, model_path: str, meta_path: Optional[str] = None, providers=None):
+    def __init__(self, model_path: str, meta_path: Optional[str] = None, providers=None,
+                 text_target: Optional[float] = None, max_side: int = 1280, stride: int = 32):
+        """text_target (needs an ONNX exported with dynamic height/width): scale each crop so its
+        median OCR text line is this many px and pad only to the stride, instead of letterboxing
+        it into a size x size square - on wide signs most of that square is padding and the
+        arrows (about one text line tall) shrink below what the detector finds. Crops without
+        OCR lines, and the longer side, are limited as in the square mode / to max_side."""
         import onnxruntime as ort
         meta_path = meta_path or os.path.splitext(model_path)[0] + ".json"
         with open(meta_path, encoding="utf-8") as f:
@@ -108,6 +114,10 @@ class ArrowClassifier:
         self.name = meta.get("name", os.path.basename(model_path))
         self.sess = ort.InferenceSession(model_path, providers=providers or ["CPUExecutionProvider"])
         self.input_name = meta["input"].get("name") or self.sess.get_inputs()[0].name
+        self.text_target, self.max_side, self.stride = text_target, max_side, stride
+        if text_target and isinstance(self.sess.get_inputs()[0].shape[2], int):
+            raise ValueError(f"{model_path}: fixed input shape; text_target needs a dynamic export")
+        self.last_mode = None                     # "rect" | "square": how the last crop went in
 
     def inputs(self, image: Image.Image, boxes) -> np.ndarray:
         """PIL RGB image + glyph boxes -> (n, h, w, 3) float32 0-255, as sign-sim cuts them."""
@@ -308,7 +318,13 @@ class ArrowDetector:
     here. letterbox() / decode() mirror sign-sim's reference functions (tested to match).
     License: AGPL-3.0 (Ultralytics), unlike the classifier."""
 
-    def __init__(self, model_path: str, meta_path: Optional[str] = None, providers=None):
+    def __init__(self, model_path: str, meta_path: Optional[str] = None, providers=None,
+                 text_target: Optional[float] = None, max_side: int = 1280, stride: int = 32):
+        """text_target (needs an ONNX exported with dynamic height/width): scale each crop so its
+        median OCR text line is this many px and pad only to the stride, instead of letterboxing
+        it into a size x size square - on wide signs most of that square is padding and the
+        arrows (about one text line tall) shrink below what the detector finds. Crops without
+        OCR lines, and the longer side, are limited as in the square mode / to max_side."""
         import onnxruntime as ort
         meta_path = meta_path or os.path.splitext(model_path)[0] + ".json"
         with open(meta_path, encoding="utf-8") as f:
@@ -320,6 +336,10 @@ class ArrowDetector:
         self.name = meta.get("name", os.path.basename(model_path))
         self.sess = ort.InferenceSession(model_path, providers=providers or ["CPUExecutionProvider"])
         self.input_name = meta["input"].get("name") or self.sess.get_inputs()[0].name
+        self.text_target, self.max_side, self.stride = text_target, max_side, stride
+        if text_target and isinstance(self.sess.get_inputs()[0].shape[2], int):
+            raise ValueError(f"{model_path}: fixed input shape; text_target needs a dynamic export")
+        self.last_mode = None                     # "rect" | "square": how the last crop went in
 
     def letterbox(self, rgb):
         h, w = rgb.shape[:2]
@@ -328,6 +348,19 @@ class ArrowDetector:
         im = cv2.resize(rgb, (nw, nh), interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR)
         top, left = (self.size - nh) // 2, (self.size - nw) // 2
         canvas = np.full((self.size, self.size, 3), self.pad, np.uint8)
+        canvas[top:top + nh, left:left + nw] = im
+        return canvas.astype(np.float32).transpose(2, 0, 1)[None] / 255.0, s, (left, top)
+
+    def rect(self, rgb, text_h):
+        """Scale so text lines are text_target px (longer side <= max_side), pad (centred, 114)
+        to the next multiple of the stride. Same return as letterbox()."""
+        h, w = rgb.shape[:2]
+        s = min(self.text_target / text_h, self.max_side / max(h, w))
+        nh, nw = max(1, round(h * s)), max(1, round(w * s))
+        im = cv2.resize(rgb, (nw, nh), interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR)
+        H, W = (-(-n // self.stride) * self.stride for n in (nh, nw))
+        top, left = (H - nh) // 2, (W - nw) // 2
+        canvas = np.full((H, W, 3), self.pad, np.uint8)
         canvas[top:top + nh, left:left + nw] = im
         return canvas.astype(np.float32).transpose(2, 0, 1)[None] / 255.0, s, (left, top)
 
@@ -348,8 +381,14 @@ class ArrowDetector:
             res.append((float(bx0), float(by0), float(bx0 + w[i] / scale), float(by0 + h[i] / scale), float(sc[i])))
         return sorted(res, key=lambda r: -r[4])
 
-    def __call__(self, crop_bgr, min_score=None):
-        x, s, pad = self.letterbox(cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2RGB))
+    def __call__(self, crop_bgr, min_score=None, text_h=None):
+        rgb = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2RGB)
+        if self.text_target and text_h:
+            x, s, pad = self.rect(rgb, text_h)
+            self.last_mode = "rect"
+        else:
+            x, s, pad = self.letterbox(rgb)
+            self.last_mode = "square"
         return self.decode(self.sess.run(None, {self.input_name: x})[0], s, pad, min_score)
 
 
@@ -365,7 +404,11 @@ def find(crop_bgr, ocr_lines, clf: ArrowClassifier, keep_unsure=True, detector=N
     """Sign crop (BGR) + OCR lines [(text, conf, box)] -> arrows (ARROW and, by default, UNSURE).
     With `detector` (ArrowDetector), its boxes replace the shape candidates (finder v2)."""
     if detector is not None:
-        cands = [((x0, y0, x1, y1), "detector") for x0, y0, x1, y1, _ in detector(crop_bgr)]
+        text_h = None
+        if getattr(detector, "text_target", None):
+            hs = [b[3] - b[1] for _, _, b, _ in _line_boxes(ocr_lines)]
+            text_h = float(np.median(hs)) if hs else None
+        cands = [((x0, y0, x1, y1), "detector") for x0, y0, x1, y1, _ in detector(crop_bgr, text_h=text_h)]
     else:
         cands = candidates(crop_bgr, ocr_lines)
     if not cands:
