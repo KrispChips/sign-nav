@@ -35,7 +35,8 @@ DIAG_TOL = 15.0          # deg: within this of 45/135/... AND
 DIAG_MIN_OFF = 30.0      #      at least this far from 0/90/... -> snapped to the diagonal
 JUNCTION_WINDOW_S = 8.0  # s: a turn this soon after a hallway/entrance event is at that junction
 AT_JUNCTION_S = 4.0      # s: a sign read this soon after a junction refers to that junction
-AXES_STABLE_S = 2.0      # s: steady heading this long (outside open areas) sets the map axes
+AXES_STABLE_S = 5.0      # s: steady heading this long (outside open areas) sets the map axes;
+                         # long enough that a short gap in an open area (crossing a lobby) does not
 
 
 def snap(a: float) -> float:
@@ -241,6 +242,8 @@ class Memory:
     @staticmethod
     def _vote(e: Edge, text: str, level: Optional[str], t: float, sid):
         lab = e.labels.setdefault(text, Label(text, level))
+        if sid is not None and sid in lab.signs:
+            return                       # one vote per sign: re-reads of it don't add up
         lab.votes += 1
         lab.seen.append(t)
         lab.signs.append(sid)
@@ -367,14 +370,21 @@ class Memory:
         labs = sorted(ed.labels.values(), key=lambda l: -l.votes)
         return WayOut(d, wrap(d - h), ed, [l for l in labs if l.goal_level], [l for l in labs if not l.goal_level])
 
-    def latest_goal_sign(self) -> Optional[tuple[float, float, Label]]:
-        """(time, map dir, label) of the most recent sign entry about the goal, or None."""
+    def latest_goal_sign(self):
+        """(time, map dir, label, where) of the most recent sign entry about the goal, or None.
+        `where`: "next" (about the junction still ahead), "here" (an exit of the junction the
+        user is at, not taken yet) or None (a junction already passed)."""
         best = None
-        cands = [(e.dir, l) for e in self.edges for l in e.labels.values() if l.goal_level]
-        cands += [(d, Label(text, level, 1, [t])) for t, d, text, level, _ in self.pending if level]
-        for d, l in cands:
+        cands = []
+        for e in self.edges:
+            here = e.a == self.cur_node and e.id != self.cur_edge and not e.walked
+            for l in e.labels.values():
+                if l.goal_level:
+                    cands.append((e.dir, l, "here" if here else None))
+        cands += [(d, Label(text, level, 1, [t]), "next") for t, d, text, level, _ in self.pending if level]
+        for d, l, where in cands:
             if best is None or l.seen[-1] > best[0]:
-                best = (l.seen[-1], d, l)
+                best = (l.seen[-1], d, l, where)
         return best
 
     def last_room(self) -> Optional[RoomSeen]:

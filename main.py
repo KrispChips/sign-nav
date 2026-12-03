@@ -226,6 +226,9 @@ def main():
                                    "014-190, A140, C2.15, 1200, a name). Without it, once "
                                    "everything is loaded the user is asked where they want to go")
     ap.add_argument("--rule", help="optional building numbering override (config/buildings/<name>)")
+    ap.add_argument("--no-memory", action="store_true",
+                    help="don't keep the step-2 memory of the walk (junction sentences from signs, "
+                         "'where am I' / 'what's here' / 'which way did the sign say')")
     ap.add_argument("--announce", choices=("goal", "all"), default=None,
                     help="goal (default): guidance only, asking for the goal unless --goal; "
                          "all: read every sign, no goal")
@@ -365,6 +368,30 @@ def main():
             chat.guide(d.t, heard, d.text, d.kind)
         if d.text:
             speaker.say(d.text, dedupe=False)
+
+    walk_mem, mem_said = None, set()
+    if guide is not None and not a.no_memory:
+        from memory import Memory
+        walk_mem = Memory()            # step 2 (docs/step2-memory.md)
+        guide.memory = walk_mem
+
+    def memory_read(tr, t, entries, rel, mount, ocr_text):
+        """A delivered sign -> the walk's memory; says a wrong-way hint once per corridor."""
+        if walk_mem is None or not entries:
+            return
+        import narrate
+        from memory import entries_from_read
+        signs, rooms = entries_from_read(entries, rel, mount, guide.target, guide.rule,
+                                         ocr_text or None, guide.context)
+        if signs:
+            walk_mem.sign(t, signs, sign_id=tr.id)
+        for text, value in rooms:
+            walk_mem.room(t, text, value, "right" if rel >= 0 else "left")
+        if rooms and walk_mem.cur_edge not in mem_said:
+            hint = narrate.wrong_way(walk_mem, guide.goal_value(), guide._goal_words())
+            if hint:
+                mem_said.add(walk_mem.cur_edge)
+                speaker.say(hint, dedupe=False)
 
     if guide is not None:
         guide_say(guide.start(0.0))
@@ -522,6 +549,7 @@ def main():
             decision = guide.on_read(Read(tr.id, entries, t, rel, mount, ocr_text or None,
                                           heading.value, update=bool(update)))
             sentence = decision.text
+            memory_read(tr, t, update or entries, rel, mount, ocr_text)
         said = sentence if confirmed else None
         log.write(json.dumps(dict(track=tr.id, t=t, source=source, entries=entries, raw=raw,
                                   mount=mount, rel=rel, q=tr.best_q, info=info,
@@ -597,6 +625,14 @@ def main():
             ilog.flush()
         for sentence, event in said:
             kind = event["kind"]
+            if walk_mem is not None:
+                walk_mem.place(f.t, {"open_ahead": "open_area"}.get(kind, kind), event.get("side"))
+                if kind == "hallway" and event.get("side") in ("left", "right") and sentence:
+                    import narrate
+                    merged = narrate.junction(walk_mem, event["side"], guide._goal_words(),
+                                              guide.goal_building(), guide.detail)
+                    if merged:          # what the signs said about the goal, at the junction
+                        sentence = merged
             cv2.imwrite(os.path.join(a.debug_dir, f"{kind}_{f.t:07.1f}s.jpg"), f.image)
             if sentence:
                 speaker.say(sentence, dedupe=False, kind="place")   # each place is announced once
@@ -633,6 +669,8 @@ def main():
     frame = None
     for frame in sign_frames:
         heading.update(frame.yaw_deg, frame.t)
+        if walk_mem is not None and frame.yaw_deg is not None:
+            walk_mem.heading(frame.t, heading.value)
         t0 = time.time()
         if depth_thread:
             collect_depth(frame.t)
@@ -734,6 +772,11 @@ def main():
     with open(os.path.join(a.debug_dir, "summary.json"), "w") as f:
         json.dump(summary, f, indent=1)
     print("[summary] " + "  ".join(f"{k}={v}" for k, v in summary.items()))
+    if walk_mem is not None:
+        with open(os.path.join(a.debug_dir, "memory.json"), "w", encoding="utf-8") as f:
+            json.dump(dict(walk_mem.to_dict(), log=walk_mem.log), f, indent=1)
+        print(f"[memory] {len(walk_mem.nodes)} nodes, {len(walk_mem.edges)} edges -> "
+              f"{os.path.join(a.debug_dir, 'memory.json')}")
     if speaker.remote is not None:        # hand the last sentences to the phone
         deadline = time.time() + 5.0
         while speaker.remote.pending() and speaker.remote.connected.is_set() and time.time() < deadline:

@@ -38,7 +38,12 @@ the phone speaks. The PC decides what it means (`commands.py`, `guide.py`): "rea
 "yes" reads the sign it just offered (or, with nothing offered, the newest sign it read; also
 "can you read it", "what does that sign say"), "what was that" / "repeat" repeats the last
 instruction, "I usually go left" is kept as the user's own route knowledge, "stop guiding"
-ends. Because listening is always on, speech the PC can't place (someone else talking) is
+ends. From the memory of the walk (docs/step2-memory.md; off with `--no-memory`): "where am
+I", "what's here" (the ways out at this junction and what signs said about each), "which way
+did the sign say" (with how long ago, and whether it's about the junction ahead), "more
+detail" / "less detail" (Brief is the default). At a hallway, when signs clearly said which
+way the goal is (at least two, more than any other way), the hallway sentence becomes e.g.
+"Hallway left. Signs said 214, left."; `memory.json` in the debug folder holds the graph. Because listening is always on, speech the PC can't place (someone else talking) is
 logged and ignored unless it has just asked a question. The Read it button and a glasses tap
 (select) do the same as "read it"; capture repeats. Everything is logged in
 `debug_out/guide.jsonl`. Without the phone: type into `tools/fake_phone.py` (a line is

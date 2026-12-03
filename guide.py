@@ -148,6 +148,8 @@ class Guide:
         self.stopped = False                 # the user said "stop guiding"
         self.arrived_text: Optional[str] = None
         self.question_t: Optional[float] = None
+        self.memory = None                   # step 2: memory.Memory of the walk, set by main.py
+        self.detail = "brief"                # "brief" / "detailed" (voice: more / less detail)
 
     # ------------------------------------------------------------ conversation
 
@@ -228,7 +230,37 @@ class Guide:
             return self._read_latest(t, cmd.source)
         if cmd.kind == "repeat":
             return self._repeat(t, cmd.source)
+        if cmd.kind in ("more", "less"):
+            self.detail = "detailed" if cmd.kind == "more" else "brief"
+            return Decision("detail", "Detailed mode." if cmd.kind == "more" else "Brief mode.", t,
+                            reason=cmd.source)
+        if cmd.kind in ("where", "here", "which"):
+            return self._memory_answer(cmd, t)
         return Decision("unclear", "Sorry, I didn't catch that.", t, reason=f"heard {cmd.text!r}")
+
+    # ------------------------------------------------------------ step 2: the walk's memory
+
+    def goal_building(self) -> Optional[int]:
+        tg = self.target
+        return tg.building or (tg.room.building if tg.room else None)
+
+    def goal_value(self) -> Optional[int]:
+        tg = self.target
+        return tg.room.key[-1] if tg.room is not None and tg.room.key else None
+
+    def _memory_answer(self, cmd: commands.Command, t: float) -> Decision:
+        import narrate
+        m = self.memory
+        if m is None:
+            return Decision("memory", "I'm not keeping track of the walk.", t, reason=cmd.kind)
+        goal = self._goal_words()
+        if cmd.kind == "where":
+            text = narrate.where_am_i(m, goal, t)
+        elif cmd.kind == "here":
+            text = narrate.whats_here(m, goal, self.goal_building())
+        else:
+            text = narrate.which_way(m, goal, t)
+        return Decision("memory", text, t, reason=f"{cmd.source}: {cmd.kind}")
 
     def add_user_note(self, text: str, t: float) -> Decision:
         side = _note_side(text)

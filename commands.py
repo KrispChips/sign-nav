@@ -5,7 +5,8 @@ import re
 from dataclasses import dataclass
 from typing import Optional
 
-KINDS = ("read", "repeat", "stop", "yes", "no", "note", "unknown")
+KINDS = ("read", "repeat", "stop", "yes", "no", "where", "here", "which", "more", "less", "note",
+         "unknown")
 
 
 @dataclass(frozen=True)
@@ -38,6 +39,15 @@ _REPEAT = re.compile(r"^(?:what was that|say (?:it|that) again|repeat(?: that| i
                      r"come again|pardon|sorry)(?: please)?$")
 _STOP = re.compile(r"^(?:stop|stop guiding|stop guidance|cancel|end guidance|i'?m done)(?: please)?$")
 _YES = re.compile(r"^(?:yes|yeah|yep|sure|ok|okay)(?: please)?$")
+# Step 2 (docs/step2-memory.md): questions answered from the memory of the walk, and Brief /
+# Detailed. Matched before route-knowledge notes ("which way did the sign say" has "way").
+_WHERE = re.compile(r"^(?:where am i|where are we|where am i now|where am i right now)(?: please)?$")
+_HERE = re.compile(r"^(?:what'?s here|what is here|what are (?:my|the) options|what options do i have|"
+                   r"which ways can i go|where can i go(?: from here)?)(?: please)?$")
+_WHICH = re.compile(r"^(?:which way did (?:the|that) sign say|which way (?:was it|is it|again)|"
+                    r"where did (?:the|that) sign say|what did the (?:last )?sign say)(?: please)?$")
+_MORE = re.compile(r"^(?:more detail|more details|detailed mode|be more detailed)(?: please)?$")
+_LESS = re.compile(r"^(?:less detail|fewer details|brief mode|be brief|shorter)(?: please)?$")
 _NO = re.compile(r"^(?:no|nope|no thanks|nothing|not really|i don'?t know|no idea|skip)$")
 # Route knowledge: directions, layout and habit words. Only then is free speech kept as a note.
 _NOTE_WORDS = re.compile(
@@ -53,7 +63,8 @@ def parse(text: str, expecting_note: bool = False) -> Command:
     if not t:
         return Command("unknown", "")
     for kind, rx in (("read", _READ), ("repeat", _REPEAT), ("stop", _STOP), ("yes", _YES),
-                     ("no", _NO)):
+                     ("no", _NO), ("where", _WHERE), ("here", _HERE), ("which", _WHICH),
+                     ("more", _MORE), ("less", _LESS)):
         if rx.match(t):
             return Command(kind, t)
     if _READ_REQUEST.search(t):
