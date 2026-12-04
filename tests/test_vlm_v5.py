@@ -1,8 +1,8 @@
 """Prompt v5: escalator / stairs ways and the "from" field survive parsing and scoring."""
 import json
 
-from eval_signgapore import to_sg
-from vlm import PROMPTS, parse
+from signnav.evaluation.eval_signgapore import to_sg
+from signnav.vlm import PROMPTS, parse
 
 
 def _raw(*entries):

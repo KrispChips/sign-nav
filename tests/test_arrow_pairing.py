@@ -7,8 +7,8 @@ import sys
 
 import pytest
 
-import arrows
-from arrows import ARROW, UNCLEAR, UNSURE, Arrow, Layout, Pair, decide, entry_box, ocr_words, pair
+from signnav import arrows
+from signnav.arrows import ARROW, UNCLEAR, UNSURE, Arrow, Layout, Pair, decide, entry_box, ocr_words, pair
 
 FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures", "arrows")
 
@@ -161,7 +161,7 @@ def test_fixture_pairing_with_labelled_arrows_and_text():
     """Labelled arrows and text lines (pairing alone). Gemma right: nothing broken. Gemma
     wrong everywhere, classifier always trusted: first run 2026-11-29 114/117 right."""
     pytest.importorskip("cv2")
-    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
     try:
         import arrow_pairing_eval as ev
     finally:

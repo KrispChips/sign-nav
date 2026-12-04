@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "signnav"
+version = "0.2.0"
+description = "Reads wayfinding signs through smart glasses for blind and low-vision walkers, with a small memory of the walk"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy",
+    "opencv-python",
+    "pillow",
+    "torch",
+    "transformers>=4.40",
+    "ollama",
+    "pyttsx3; sys_platform != 'darwin'",
+    "onnxruntime",
+    "huggingface_hub",
+    "rapidocr>=3.0",
+    "rapidfuzz>=3.0",
+    "pyyaml",
+    "matplotlib",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+sign-nav = "signnav.main:main"
+sign-nav-record = "signnav.record:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tests"]   # shared test helpers (corridor_world, sg_dataset, ...)

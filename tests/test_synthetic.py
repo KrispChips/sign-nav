@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from matcher import Context, MatchLevel, match_sign
-from targets import load_rule, parse_target
+from signnav.matcher import Context, MatchLevel, match_sign
+from signnav.targets import load_rule, parse_target
 
 DATA = json.loads((Path(__file__).parent / "data" / "synthetic_signs.json").read_text())
 RULES = {}

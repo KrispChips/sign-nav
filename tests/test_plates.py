@@ -1,7 +1,7 @@
 """Simple door plates read by plain OCR (plates.py): what counts as one, and agreement."""
 import pytest
 
-from plates import PlateReader, classify, room_id
+from signnav.plates import PlateReader, classify, room_id
 
 
 @pytest.mark.parametrize("lines,room,names", [

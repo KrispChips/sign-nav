@@ -46,7 +46,7 @@ way the goal is (at least two, more than any other way), the hallway sentence be
 "Hallway left. Signs said 214, left."; `memory.json` in the debug folder holds the graph. Because listening is always on, speech the PC can't place (someone else talking) is
 logged and ignored unless it has just asked a question. The Read it button and a glasses tap
 (select) do the same as "read it"; capture repeats. Everything is logged in
-`debug_out/guide.jsonl`. Without the phone: type into `tools/fake_phone.py` (a line is
+`runs/debug_out/guide.jsonl`. Without the phone: type into `scripts/fake_phone.py` (a line is
 speech, `!button` / `!select` / `!capture` / `!nav left` are buttons and gestures).
 
 Speech: the phone speaks sentences in order and never interrupts one; a sentence still
@@ -102,7 +102,7 @@ with the screen off (foreground service + notification).
 Check the stream first: open `http://<phone>:8080/` in a browser.
 
 ```powershell
-python main.py --source http://<phone>:8080/frames.mjpg --speak-to <phone>:9002 --imu-from <phone>:9003 --hfov 70 --out-video live.mp4 --show
+sign-nav --source http://<phone>:8080/frames.mjpg --speak-to <phone>:9002 --imu-from <phone>:9003 --hfov 70 --out-video live.mp4 --show
 ```
 
 `main.py` waits for the phone and reconnects if the stream or the links drop. Add `--no-tts`
@@ -121,7 +121,7 @@ only if you also want silence on the PC: with `--speak-to` the PC never speaks i
 - **USB cable** (when a network blocks phone↔PC traffic, e.g. some campus Wi-Fi):
   ```powershell
   adb forward tcp:8080 tcp:8080; adb forward tcp:9002 tcp:9002; adb forward tcp:9003 tcp:9003
-  python main.py --source http://localhost:8080/frames.mjpg --speak-to localhost:9002 --imu-from localhost:9003 --hfov 70
+  sign-nav --source http://localhost:8080/frames.mjpg --speak-to localhost:9002 --imu-from localhost:9003 --hfov 70
   ```
 
 ## Recording a walk (for replays)
@@ -134,7 +134,7 @@ acceleration or frame times; `record.py` warns).
 1. Install the new app on the phone (section 1), start it and the glasses stream as usual.
 2. On the PC (same addresses as for `main.py`):
    ```powershell
-   python record.py --phone <phone> --note "research building, entrance to 014-190"
+   sign-nav-record --phone <phone> --note "research building, entrance to 014-190"
    ```
    The glasses say "Recording started." Every 5 s the PC prints frames/s, motion/s (should be
    ~60), yaw and the number of inputs. If motion stays at 0, see Troubleshooting (Motion).
@@ -143,11 +143,11 @@ acceleration or frame times; `record.py` warns).
    Turn your head as little or as much as you normally would.
 4. Ctrl+C on the PC: the glasses say "Recording stopped." and a summary is printed.
    ```powershell
-   python record.py info recordings\<folder>                 # summary again
-   python record.py export recordings\<folder> --video check.mp4   # watch it, time + yaw drawn on
-   python main.py --source recordings\<folder> --hfov 70 --no-tts --out-video replay.mp4
+   sign-nav-record info dataecordings\<folder>                 # summary again
+   sign-nav-record export dataecordings\<folder> --video check.mp4   # watch it, time + yaw drawn on
+   sign-nav --source dataecordings\<folder> --hfov 70 --no-tts --out-video replay.mp4
    ```
-Recordings are kept out of git (`recordings/`). It can run next to a live `main.py`.
+Recordings are kept out of git (`data/recordings/`). It can run next to a live `sign-nav`.
 
 With `adb forward` to `localhost`: a running Jupyter kernel can happen to hold 127.0.0.1:9002
 or :9003 (its ports are random), and then the forward or the recorder talks to it instead.
@@ -155,13 +155,13 @@ Close the notebook, or use the phone's Tailscale address.
 
 ## Without the phone: the fake phone
 
-`tools/fake_phone.py` serves a video file the same way (MJPEG on :8080 with `X-Time`, prints the
+`scripts/fake_phone.py` serves a video file the same way (MJPEG on :8080 with `X-Time`, prints the
 sentences it receives on :9002, sends 60/s motion lines on :9003 with a simulated walking bob),
 to test the PC side (also `record.py`):
 
 ```powershell
-python tools/fake_phone.py walk.mp4
-python main.py --source http://localhost:8080/frames.mjpg --speak-to localhost:9002 --imu-from localhost:9003 --hfov 70 --show
+python scripts/fake_phone.py data/videos/walk.mp4
+sign-nav --source http://localhost:8080/frames.mjpg --speak-to localhost:9002 --imu-from localhost:9003 --hfov 70 --show
 ```
 
 ## What changes compared with recorded videos

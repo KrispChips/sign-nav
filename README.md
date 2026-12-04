@@ -11,27 +11,47 @@ frames + IMU ──► undistort ──► Grounding DINO ──► tracker (kee
 undistorted frame ──► Depth Anything V2 (ONNX) ──► farness profile ──► opening detector ──► camera side → user side ──► speech
 ```
 
+## Repository layout
+
+```
+src/signnav/       the package: live loop (main.py), perception, guide, walk memory, legibility/,
+                   evaluation/ (Gemma reading eval, SiGNgapore goal pairs)
+scripts/           standalone tools: replays, scoring, arrow evals, fake phone, camera calibration
+tests/             pytest suite (helpers: corridor_world.py, sg_dataset.py, render.py)
+config/buildings/  room numbering per building
+docs/              specs and results (step1-goal, step2-memory, LIVE, arrow classifier)
+android/           the phone app (glasses stream, speech, voice, motion)
+notebooks/         prompt playground
+data/              inputs, not in git: datasets, data/videos/walk.mp4, data/recordings/
+runs/              outputs, not in git: debug dirs, annotated videos, eval runs
+```
+
+The library modules (paths under `src/`):
+
 | File | Role | Changes for glasses? |
 |---|---|---|
-| `sources.py` | frames, camera undistortion, IMU | **Yes, only this** (new frame generator + calibration file) |
-| `detector.py` | open-vocab sign detection | No |
-| `rectify.py` | quad fit, homography warp, true aspect from intrinsics, frontality | No |
-| `tracker.py` | tracking + best-sighting selection | Maybe tune thresholds |
-| `direction.py` | bearing, heading, wall-sign arrow mapping | No |
-| `vlm.py` | Gemma via Ollama, JSON output | No |
-| `signfilter.py` | OCR + CLIP check of each track's best crop before Gemma | No |
-| `targets.py`, `entries.py`, `matcher.py`, `facilities.py` | target parser + sign matcher (pure Python) | No |
+| `signnav/sources.py` | frames, camera undistortion, IMU | **Yes, only this** (new frame generator + calibration file) |
+| `signnav/detector.py` | open-vocab sign detection | No |
+| `signnav/rectify.py` | quad fit, homography warp, true aspect from intrinsics, frontality | No |
+| `signnav/tracker.py` | tracking + best-sighting selection | Maybe tune thresholds |
+| `signnav/direction.py` | bearing, heading, wall-sign arrow mapping | No |
+| `signnav/vlm.py` | Gemma via Ollama, JSON output | No |
+| `signnav/signfilter.py` | OCR + CLIP check of each track's best crop before Gemma | No |
+| `signnav/targets.py`, `signnav/entries.py`, `signnav/matcher.py`, `signnav/facilities.py` | target parser + sign matcher (pure Python) | No |
 | `config/buildings/*.yaml` | room numbering per building | Per building, not per device |
-| `legibility/` | when is a sign legible enough to read, and how much closer to get | Recalibrate on glasses footage |
-| `intersection.py`, `intersection_replay.py` | hallways, entrances, open areas from monocular depth; offline replay/tuning | Set `--eye-height`, and `--calib`/`--hfov` |
-| `main.py` | the loop, TTS, debug logging | No |
+| `signnav/legibility/` | when is a sign legible enough to read, and how much closer to get | Recalibrate on glasses footage |
+| `signnav/intersection.py`, `signnav/intersection_replay.py` | hallways, entrances, open areas from monocular depth; offline replay/tuning | Set `--eye-height`, and `--calib`/`--hfov` |
+| `signnav/main.py` | the loop, TTS, debug logging | No |
 
 ## Setup (PC)
 
 ```bash
-pip install -r requirements.txt
+pip install -e ".[dev]"         # the signnav package + pytest; adds the sign-nav and sign-nav-record commands
 ollama pull gemma4:e4b          # ollama must be running
+python -m pytest                # tests
 ```
+Scripts in `scripts/` and the evaluations (`python -m signnav.evaluation.vlm_eval`, ...) use the
+installed package, so install it once per environment.
 Install torch for your GPU first (https://pytorch.org/get-started/locally). RTX 50-series
 (Blackwell) cards need a CUDA 12.8+ build, e.g. `--index-url https://download.pytorch.org/whl/cu130`;
 older builds like cu126 load but fail on the first GPU op. The detector then falls back to CPU.
@@ -54,7 +74,7 @@ Hugging Face on first run. RapidOCR's models ship inside its wheel. A GPU helps 
 
 Film a printed checkerboard, covering the frame edges and corners, at the same resolution you record at:
 ```bash
-python calibrate.py --video board.mov --cols 9 --rows 6 --square 0.025 --out iphone_uw.npz
+python scripts/calibrate.py --video board.mov --cols 9 --rows 6 --square 0.025 --out iphone_uw.npz
 ```
 Without calibration the demo assumes `--hfov 100` with no distortion, which is fine for a first run
 but makes bearings and rectification worse at the image edges.
@@ -62,7 +82,7 @@ but makes bearings and rectification worse at the image edges.
 ## 3. Run
 
 ```bash
-python main.py --source walk.mov --imu walk_imu.csv --calib iphone_uw.npz --show
+sign-nav --source walk.mov --imu walk_imu.csv --calib iphone_uw.npz --show
 ```
 Live, any stream OpenCV can open works, e.g. `--source rtsp://<phone-ip>:8554/live`, or the
 webcam index if the iPhone shows up as a camera on your PC. Live IMU: send UDP JSON
@@ -90,7 +110,7 @@ right before the Gemma call:
 A rejected track can be retried once its best quality beats the rejected one by 30%, at most
 two attempts in total (a far, unreadable real sign gets a second look up close).
 
-Tuning: run a few corridor walks, then go through `debug_out/rejected/` by hand.
+Tuning: run a few corridor walks, then go through `runs/debug_out/rejected/` by hand.
 Real signs there mean the filter is too strict: lower `--ocr-min-chars` or `--clip-margin`.
 Distractors reaching Gemma (`track*.jpg`) mean add them to the prompt lists.
 Recall matters more than precision: when in doubt, set the thresholds to keep.
@@ -202,13 +222,13 @@ Download SiGNgapore2D (link in https://github.com/AdaCompNUS/sign-understanding,
 `dataset.zip` holds `images/` and the ground-truth JSON) and unzip it to `data\SiGNgapore2D`.
 
 ```powershell
-python -m pip install -r requirements.txt
+python -m pip install -e .
 # ~80 text signs + all symbol-only signs, 8 scales, 4 angles; early stopping keeps it to
 # roughly 1500 Gemma calls (about an hour on an RTX 5060 Ti). Reruns are served from the cache.
-python -m legibility.calibrate run --gt data\SiGNgapore2D\gt_annotation.json --images data\SiGNgapore2D\images --reader gemma --out calib_runs\v1
-python -m legibility.calibrate fit --samples calib_runs\v1\samples.jsonl --out legibility_calib.json
+python -m signnav.legibility.calibrate run --gt data\SiGNgapore2D\gt_annotation.json --images data\SiGNgapore2D\images --reader gemma --out runs\calib_runs\v1
+python -m signnav.legibility.calibrate fit --samples runs\calib_runs\v1\samples.jsonl --out legibility_calib.json
 # test 6: 20 simulated approaches with Gemma
-python -m legibility.simulate --calib legibility_calib.json --gt data\SiGNgapore2D\gt_annotation.json --images data\SiGNgapore2D\images --reader gemma --signs 20 --out sim_runs\v1
+python -m signnav.legibility.simulate --calib legibility_calib.json --gt data\SiGNgapore2D\gt_annotation.json --images data\SiGNgapore2D\images --reader gemma --signs 20 --out runs\sim_runs\v1
 ```
 `fit` prints, per angle, Gemma's plateau (the share of text it reads even when big), the
 threshold in true and live pixels, text accuracy above it, the hallucination rate there (and
@@ -263,14 +283,14 @@ confirmed by OCR on the same view (pictogram names are exempt), otherwise the si
 again closer, and given up after two failures.
 
 ```powershell
-python main.py --source glasses_walk.mp4 --calib glasses.npz --no-tts --out-video annotated.mp4
+sign-nav --source glasses_walk.mp4 --calib glasses.npz --no-tts --out-video annotated.mp4
 ```
 - Calibrate the glasses camera once with `calibrate.py` on a checkerboard video recorded with
   the glasses, in the same orientation and resolution as your walks (`--calib glasses.npz`).
   Without it, set `--hfov` to the horizontal field of view; angles and rectification depend on it.
 - The overlay shows, per sign, measured text height / threshold and the trigger's decision
   ("closer x1.8", "legible, confirming", "read", "face sign"); the chat log marks reads that
-  OCR didn't confirm. Per-sighting decisions are in `debug_out/legibility.jsonl`.
+  OCR didn't confirm. Per-sighting decisions are in `runs/debug_out/legibility.jsonl`.
 - Signs with no readable text (pure pictograms) are not read until a pictogram calibration
   exists (SiGNgapore2D's selected signs had none).
 
@@ -289,7 +309,7 @@ arrow can serve several lines, "none" for labels of this place incl. floor marke
 (list the arrows first with where they are, then entries reference an arrow id). Compare:
 
 ```powershell
-python vlm_eval.py --gt data\SiGNgapore2D\gt\gt_annotation.json --images data\SiGNgapore2D\images --prompts v1 v2 v3 --cache calib_runs\v1\cache
+python -m signnav.evaluation.vlm_eval --gt data\SiGNgapore2D\gt\gt_annotation.json --images data\SiGNgapore2D\images --prompts v1 v2 v3 --cache runs\calib_runs\v1\cache
 ```
 Result (80 signs x 2 views): v4 is the default. v1 / v2 / v4: arrows exact 70.9 / 75.4 /
 74.7%, within 45 deg 77.2 / 84.0 / 83.2%, "none" 67.3 / 81.0 / 87.5%, text recall 62.3 / 65.2 /
@@ -308,7 +328,7 @@ share of entries given the same arrow from both views, and invented entries per 
 ## Guidance to a goal (`--goal`, `guide.py`)
 
 ```powershell
-python main.py --source walk.mp4 --hfov 69 --goal 014-190 --out-video guided.mp4 --commands
+sign-nav --source data/videos/walk.mp4 --hfov 69 --goal 014-190 --out-video guided.mp4 --commands
 ```
 With `--goal` only what helps reach it is spoken (`--announce all` reads every sign again).
 Any numbering works without setup (`014-190`, `A140`, `C2.15`, `1200`, a name); `--rule`
@@ -325,14 +345,14 @@ inputs and answers to `guide.jsonl`; the video's chat panel greys out noted sign
 
 Replay recorded reads through the guide in seconds (no video, GPU or Gemma):
 ```powershell
-python guide_replay.py --goal 014-190                     # every run in debug_out/reads.jsonl
-python guide_replay.py --goal A140 --run 7 --all --say "5:it's on the left"
+python scripts/guide_replay.py --goal 014-190                     # every run in runs/debug_out/reads.jsonl
+python scripts/guide_replay.py --goal A140 --run 7 --all --say "5:it's on the left"
 ```
 
 ## Annotated video
 
 ```bash
-python main.py --source walk.mp4 --hfov 69 --no-tts --out-video annotated.mp4
+sign-nav --source data/videos/walk.mp4 --hfov 69 --no-tts --out-video annotated.mp4
 ```
 Left: the video with sign boxes (orange = still collecting sightings, green = sent to Gemma,
 red = rejected by the filter),
@@ -347,7 +367,7 @@ Works together with `--show`, which then shows the same side-by-side view live.
 
 ## Debugging
 
-Everything lands in `debug_out/`:
+Everything lands in `runs/debug_out/`:
 - `trackNNNN.jpg`: the exact crop sent to Gemma (check rectification here first)
 - `reads.jsonl`: raw model output, parsed entries, quality, bearing, wall/facing decision, and what was spoken
 
@@ -415,9 +435,9 @@ glass office front looks like a gap (an entrance or an open side). That needs an
 
 Tuning on a recorded walk without the video, with `intersection_replay.py`:
 ```powershell
-python intersection_replay.py dump --source walk.mp4 --hfov 69 --out walk_depth.npz   # PC, once
-python intersection_replay.py replay walk_depth.npz --sheet events.jpg --video replay.mp4
-python intersection_replay.py replay walk_depth.npz --labels walk_labels.json
+python -m signnav.intersection_replay dump --source data/videos/walk.mp4 --hfov 69 --out runs/walk_depth.npz   # PC, once
+python -m signnav.intersection_replay replay runs/walk_depth.npz --sheet events.jpg --video replay.mp4
+python -m signnav.intersection_replay replay runs/walk_depth.npz --labels walk_labels.json
 ```
 The dump (~15 MB for 90 s) holds small depth maps and thumbnails; replays take seconds
 and need no GPU. Labels are times in the video, e.g.

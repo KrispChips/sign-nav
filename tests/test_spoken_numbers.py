@@ -1,8 +1,8 @@
 """Room numbers as people say them (spoken_numbers.py)."""
 import pytest
 
-from goal_intake import parse_goal
-from spoken_numbers import spoken_to_digits
+from signnav.goal_intake import parse_goal
+from signnav.spoken_numbers import spoken_to_digits
 
 
 @pytest.mark.parametrize("said,digits", [

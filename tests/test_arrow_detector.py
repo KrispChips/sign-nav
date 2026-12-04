@@ -7,7 +7,7 @@ import os
 import numpy as np
 import pytest
 
-from arrows import ArrowDetector
+from signnav.arrows import ArrowDetector
 
 REF = os.path.join(os.path.dirname(__file__), "..", "..", "sign-sim", "train", "arrow_detector.py")
 

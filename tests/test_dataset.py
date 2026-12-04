@@ -3,7 +3,7 @@ and `python tests/sg_dataset.py` for the full report). Skipped when the GT file 
 import pytest
 
 import sg_dataset as sg
-from targets import load_rule
+from signnav.targets import load_rule
 
 GT = sg.find_gt()
 pytestmark = pytest.mark.skipif(GT is None, reason="SiGNgapore2D gt_annotation.json not found: "

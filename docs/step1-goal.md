@@ -181,7 +181,7 @@ need enabling for the app in the Wearables Developer Center (`PERMISSION_DENIED`
 
 ## 5. Logging
 
-Per sign read, add to `debug_out/reads.jsonl`: goal, match level, matching entry and arrow,
+Per sign read, add to `runs/debug_out/reads.jsonl`: goal, match level, matching entry and arrow,
 confidence, contradictions/ambiguity, and the decision (spoken / asked / read on request /
 noted / repeat / arrival). The annotated video's chat panel shows the same (relevant signs
 highlighted; noted ones greyed). Log every input event and what it triggered.

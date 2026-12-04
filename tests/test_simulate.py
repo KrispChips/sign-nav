@@ -1,9 +1,9 @@
 """Test 6 helpers. The full simulated approach (with Gemma) runs on the PC:
-python -m legibility.simulate --calib legibility_calib.json --gt ... --images ... --reader gemma"""
+python -m signnav.legibility.simulate --calib legibility_calib.json --gt ... --images ... --reader gemma"""
 import numpy as np
 import pytest
 
-from legibility.simulate import approach_scales, cross_check, summarize
+from signnav.legibility.simulate import approach_scales, cross_check, summarize
 
 
 def test_approach_is_constant_speed():

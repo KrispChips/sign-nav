@@ -9,9 +9,9 @@ import numpy as np
 import pytest
 
 import corridor_world as cw
-from intersection import IntersectionWatcher
-from pipeline import DepthThread, FrameHub
-from sources import Frame
+from signnav.intersection import IntersectionWatcher
+from signnav.pipeline import DepthThread, FrameHub
+from signnav.sources import Frame
 
 
 def frames(n, fps=10.0, delay=0.0):
@@ -41,7 +41,7 @@ def test_file_mode_gives_each_consumer_every_frame_at_its_rate():
 def test_variable_frame_rate_keeps_every_pick():
     """The glasses record at a variable frame rate: the reader's 5 fps picks come
     0.19-0.23 s apart. Each must reach the consumers (a 'gap >= 0.2 s' rule dropped 1/3)."""
-    from pipeline import _Consumer
+    from signnav.pipeline import _Consumer
     rng = np.random.default_rng(0)
     ts = np.cumsum(rng.uniform(0.028, 0.039, 3000))
     picks, next_t = [], 0.0
@@ -72,7 +72,7 @@ def test_live_mode_slow_consumer_gets_newest_frames_only():
 
 def test_depth_thread_same_events_as_inline():
     """Same frames, same events, whether depth runs inline or in its own thread."""
-    from intersection import phrase
+    from signnav.intersection import phrase
     wd, _ = cw.scene_cross()
     walk = list(cw.walk(wd, 5, 26))
     inline = IntersectionWatcher(None)
@@ -109,7 +109,7 @@ def synthetic_video(tmp_path):
 
 
 def _stub_models(monkeypatch):
-    import intersection
+    from signnav import intersection
 
     class FakeDepth:            # the video's pixels are the rendered inverse depth
         def __init__(self, *a, **k):
@@ -131,16 +131,19 @@ def _stub_models(monkeypatch):
         def __call__(self, img):
             time.sleep(0.02)    # slower than depth, like Grounding DINO
             return []
-    monkeypatch.setitem(sys.modules, "detector",
-                        types.SimpleNamespace(DISTRACTORS=(), SignDetector=FakeDetector))
-    monkeypatch.setitem(sys.modules, "vlm", types.SimpleNamespace(
-        SignReader=lambda *a, **k: types.SimpleNamespace(warm_up=lambda: None)))
+    import signnav
+    fakes = {"detector": types.SimpleNamespace(DISTRACTORS=(), SignDetector=FakeDetector),
+             "vlm": types.SimpleNamespace(
+                 SignReader=lambda *a, **k: types.SimpleNamespace(warm_up=lambda: None))}
+    for name, fake in fakes.items():   # `from signnav import vlm` reads the package attribute
+        monkeypatch.setitem(sys.modules, f"signnav.{name}", fake)
+        monkeypatch.setattr(signnav, name, fake, raising=False)
 
 
 @pytest.mark.parametrize("extra", [[], ["--no-depth-thread"], ["--depth-fps", "10"]])
 def test_main_announces_hallways(monkeypatch, tmp_path, synthetic_video, extra, capsys):
     _stub_models(monkeypatch)
-    import main as main_mod
+    from signnav import main as main_mod
     monkeypatch.setattr(main_mod.time, "sleep", lambda s: None)   # skip the end-of-run waits
     out = tmp_path / "debug"
     monkeypatch.setattr(sys, "argv", ["main.py", "--source", str(synthetic_video), "--hfov", "70",

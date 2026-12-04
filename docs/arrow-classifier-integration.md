@@ -178,7 +178,7 @@ the v2 detector, fine-tuning Gemma (sign-sim Phase 7 check 2 retry).
 ## 7. Small arrows on real signs (2026-12-02, DEV data only)
 
 Real DEV set: the 22 sign-sim reference photos, 28 hand-boxed wayfinding arrows (21 up, 4 left,
-3 right, no diagonals), via `tools/dev_photo_arrows.py` (Grounding DINO crops as the app makes
+3 right, no diagonals), via `scripts/dev_photo_arrows.py` (Grounding DINO crops as the app makes
 them; DINO missed the sign around 7 of the 28 arrows). SiGNgapore2D was not touched.
 
 - Shrinking crops tests nothing: the detector letterboxes every crop to 640, so what decides a

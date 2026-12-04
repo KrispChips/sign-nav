@@ -2,9 +2,9 @@
 note so the gap stays visible."""
 import pytest
 
-from entries import parse_entry
-from matcher import MatchLevel as L, match_sign
-from targets import load_rule, parse_target
+from signnav.entries import parse_entry
+from signnav.matcher import MatchLevel as L, match_sign
+from signnav.targets import load_rule, parse_target
 
 D = load_rule("default")
 M = load_rule("multi_building")

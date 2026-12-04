@@ -1,8 +1,8 @@
 """narrate.py: what gets said from the walk's memory (margin rule, wording), and the step-2
 voice commands."""
-import commands
-import narrate
-from memory import Memory
+from signnav import commands
+from signnav import narrate
+from signnav.memory import Memory
 from test_memory import walk
 
 

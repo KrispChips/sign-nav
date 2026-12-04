@@ -9,9 +9,9 @@ import sys
 import numpy as np
 import pytest
 
-import arrows
-from arrows import ARROW, UNSURE, Arrow, _is_letter, _with_word_len, suppress
-from signfilter import elongated_tiles, tile_offsets
+from signnav import arrows
+from signnav.arrows import ARROW, UNSURE, Arrow, _is_letter, _with_word_len, suppress
+from signnav.signfilter import elongated_tiles, tile_offsets
 
 FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures", "arrows")
 MODEL = arrows.default_model_path()
@@ -161,9 +161,9 @@ def test_labelled_boxes_all_right(clf):
 def test_finder_on_fixtures(clf):
     """End to end with RapidOCR, as live. Floors from the first run (2026-11-29: 51/53 right,
     0 wrong, 5 false), so a regression shows; the numbers that count come from
-    tools/arrow_finder_eval.py on sign-sim dev signs."""
+    scripts/arrow_finder_eval.py on sign-sim dev signs."""
     pytest.importorskip("rapidocr")
-    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
     try:
         import arrow_finder_eval as ev
     finally:

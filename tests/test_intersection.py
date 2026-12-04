@@ -10,10 +10,10 @@ import numpy as np
 import pytest
 
 import corridor_world as cw
-from direction import Heading
-from intersection import (IntersectionWatcher, find_gaps, phrase, scan_from_depth)
-from intersection_replay import score
-from sources import Frame
+from signnav.direction import Heading
+from signnav.intersection import (IntersectionWatcher, find_gaps, phrase, scan_from_depth)
+from signnav.intersection_replay import score
+from signnav.sources import Frame
 
 
 def walk_events(scene, y0, y1, size=(72, 96), hfov=70.0, **kw):

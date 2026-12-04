@@ -5,8 +5,8 @@ import json
 import cv2
 import numpy as np
 
-import record
-from sources import Camera, RecordedImu, is_recording, video_frames
+from signnav import record
+from signnav.sources import Camera, RecordedImu, is_recording, video_frames
 
 
 def _make(folder, n=20, fps=6.0, t0=1000.0):

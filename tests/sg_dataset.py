@@ -16,12 +16,11 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
 
-import facilities  # noqa: E402
-from entries import canonical_arrow, normalize, parse_entry  # noqa: E402
-from matcher import MatchLevel, match_sign  # noqa: E402
-from targets import load_rule, parse_target  # noqa: E402
+from signnav import facilities  # noqa: E402
+from signnav.entries import canonical_arrow, normalize, parse_entry  # noqa: E402
+from signnav.matcher import MatchLevel, match_sign  # noqa: E402
+from signnav.targets import load_rule, parse_target  # noqa: E402
 
 LABEL_KEYS = ("text labels", "symbol labels", "mixed")
 CANDIDATES = (

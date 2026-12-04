@@ -1,8 +1,8 @@
 """Parser unit tests: entry text -> expected parse, under the default and multi-building rules."""
 import pytest
 
-from entries import canonical_arrow, normalize, parse_entry
-from targets import load_rule, parse_target
+from signnav.entries import canonical_arrow, normalize, parse_entry
+from signnav.targets import load_rule, parse_target
 
 D = load_rule("default")
 M = load_rule("multi_building")

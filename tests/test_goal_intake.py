@@ -2,8 +2,8 @@
 both; said back and confirmed before guidance starts."""
 import pytest
 
-from goal_intake import QUESTION, GoalIntake, parse_goal
-from guide import Guide
+from signnav.goal_intake import QUESTION, GoalIntake, parse_goal
+from signnav.guide import Guide
 
 
 @pytest.mark.parametrize("said,room,names", [

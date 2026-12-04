@@ -3,10 +3,10 @@ written form is the only hint, and every behaviour is checked in more than one c
 The goals here are examples of conventions, not of any one building."""
 import pytest
 
-from entries import parse_entry
-from matcher import PARTIAL_WEIGHT, Context, MatchLevel as L, match_sign
-from roomid import goal_shape, rule_for_goal
-from targets import parse_target
+from signnav.entries import parse_entry
+from signnav.matcher import PARTIAL_WEIGHT, Context, MatchLevel as L, match_sign
+from signnav.roomid import goal_shape, rule_for_goal
+from signnav.targets import parse_target
 
 
 def goal(text):

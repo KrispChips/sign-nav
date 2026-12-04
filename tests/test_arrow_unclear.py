@@ -1,13 +1,13 @@
 """The "unclear" arrow (arrows.py: an arrow serves the entry but its direction isn't sure)
 downstream: vocabulary, matcher, guide, speech, chat card, SiGNgapore scoring. It must never
 act as "none" (this place / arrival)."""
-from annotate import _arrow_note
-from direction import UNCLEAR_PHRASE, describe
-from entries import canonical_arrow, parse_entry
-from eval_signgapore import to_sg
-from guide import Guide, Read
-from matcher import match_sign
-from targets import load_rule, parse_target
+from signnav.annotate import _arrow_note
+from signnav.direction import UNCLEAR_PHRASE, describe
+from signnav.entries import canonical_arrow, parse_entry
+from signnav.evaluation.eval_signgapore import to_sg
+from signnav.guide import Guide, Read
+from signnav.matcher import match_sign
+from signnav.targets import load_rule, parse_target
 
 M = load_rule("multi_building")
 

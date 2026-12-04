@@ -7,9 +7,9 @@ import random
 import numpy as np
 import pytest
 
-from legibility.calibrate import (fit, fit_logistic, load_samples, run_experiment, score_read,
+from signnav.legibility.calibrate import (fit, fit_logistic, load_samples, run_experiment, score_read,
                                   _detection_floor)
-from legibility.model import LegibilityModel
+from signnav.legibility.model import LegibilityModel
 
 
 def test_score_read():
@@ -92,8 +92,8 @@ def test_high_hallucination_raises_threshold():
 
 def test_end_to_end_tiny_run_and_cache(tmp_path):
     pytest.importorskip("rapidocr")
-    from legibility.calibrate import OcrProxyReader
-    from legibility.synth import synthetic_signs
+    from signnav.legibility.calibrate import OcrProxyReader
+    from signnav.legibility.synth import synthetic_signs
     signs = synthetic_signs(2, seed=3)
     reader = OcrProxyReader()
     calls = []
@@ -121,7 +121,7 @@ def test_end_to_end_tiny_run_and_cache(tmp_path):
 def test_dataset_boxes_are_centre_based():
     """SiGNgapore2D boundingBox = [centre x, centre y, w, h] (IMG_0056_frame_0011: the board
     spans x 608-1197, y 229-483 for [903, 356, 589, 254])."""
-    from legibility.calibrate import crop_box
+    from signnav.legibility.calibrate import crop_box
     im = np.zeros((1080, 1920, 3), np.uint8)
     im[229:483, 608:1197] = 255
     crop = crop_box(im, [903, 356, 589, 254])
@@ -144,7 +144,7 @@ def test_threshold_is_relative_to_the_plateau():
 
 
 def test_named_pictograms_are_not_hallucinations():
-    from legibility.calibrate import hallucinated
+    from signnav.legibility.calibrate import hallucinated
     r = {"kind": "text", "entries": [{"text": "EXIT", "arrow": "left", "correct": True}],
          "read": [{"text": "Exit", "arrow": "left"}, {"text": "Toilets", "arrow": "right"},
                   {"text": "Wheelchair accessibility", "arrow": "right"},

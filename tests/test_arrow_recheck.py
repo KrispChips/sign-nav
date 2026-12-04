@@ -1,6 +1,6 @@
 """Closer looks at a read sign's unsettled arrows (arrows.Rechecker, guide updates)."""
-from arrows import Rechecker, is_open
-from guide import Guide, Read
+from signnav.arrows import Rechecker, is_open
+from signnav.guide import Guide, Read
 
 AHEAD = dict(rel=0.0, mount="facing")
 

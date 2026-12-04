@@ -3,7 +3,7 @@ import cv2
 import numpy as np
 import pytest
 
-from legibility.degrade import (DegradeParams, degrade, log_scales, plane_homography,
+from signnav.legibility.degrade import (DegradeParams, degrade, log_scales, plane_homography,
                                 sample_params, sight, stable_seed)
 from render import LINES, plate
 
@@ -12,7 +12,7 @@ pytest.importorskip("rapidocr")
 
 @pytest.fixture(scope="module")
 def engine():
-    from signfilter import ocr_engine
+    from signnav.signfilter import ocr_engine
     return ocr_engine()
 
 

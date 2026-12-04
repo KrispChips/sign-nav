@@ -3,8 +3,8 @@ the table in at least two numbering conventions, the asking rules, no repeats, a
 user's own knowledge, and voice commands. Goals are convention examples, not one building."""
 import pytest
 
-import commands
-from guide import ASK_TTL, Guide, Read
+from signnav import commands
+from signnav.guide import ASK_TTL, Guide, Read
 
 LEFT_WALL = dict(rel=-90.0, mount="wall")      # sign on the left wall
 AHEAD = dict(rel=0.0, mount="facing")          # sign facing the user

@@ -1,8 +1,8 @@
 """Prompt parsing and the arrow-evaluation scoring (no model calls)."""
 import json
 
-from vlm import PROMPTS, parse
-from vlm_eval import arrow_close, score_sign, summarize
+from signnav.vlm import PROMPTS, parse
+from signnav.evaluation.vlm_eval import arrow_close, score_sign, summarize
 
 
 def test_all_prompts_exist():
@@ -65,12 +65,12 @@ def test_named_pictograms_are_not_invented():
 
 
 def test_default_prompt_is_v4():
-    import vlm
+    from signnav import vlm
     assert vlm.DEFAULT_PROMPT == "v4"
 
 
 def test_reader_retries_once(monkeypatch):
-    import vlm
+    from signnav import vlm
     calls = []
 
     class Client:

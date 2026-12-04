@@ -1,8 +1,8 @@
 """Matcher unit tests for targets 214 (default rule) and 014-100 (multi-building rule)."""
 import pytest
 
-from matcher import Context, MatchLevel as L, match_sign
-from targets import load_rule, parse_target
+from signnav.matcher import Context, MatchLevel as L, match_sign
+from signnav.targets import load_rule, parse_target
 
 D = load_rule("default")
 M = load_rule("multi_building")

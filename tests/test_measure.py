@@ -3,10 +3,10 @@ import cv2
 import numpy as np
 import pytest
 
-from legibility.measure import box_height, measure
-from rectify import rectify
+from signnav.legibility.measure import box_height, measure
+from signnav.rectify import rectify
 from render import LINES, plate
-from signfilter import ocr_engine
+from signnav.signfilter import ocr_engine
 
 pytest.importorskip("rapidocr")
 
@@ -127,7 +127,7 @@ def test_line_height_ignores_blur(engine):
 def test_shared_engine_still_recognizes_after_measuring(engine):
     """RapidOCR keeps call options between calls; measure() must not turn the filter's
     recognition off when the two share an engine."""
-    from signfilter import OcrCheck
+    from signnav.signfilter import OcrCheck
     img, _ = plate(("ROOM 214",), 20)
     measure(img, frontal_info(img), engine)                  # detection only
     keep, n, text = OcrCheck(engine=engine)(img)              # must still recognize

@@ -5,9 +5,9 @@ import random
 
 import pytest
 
-from legibility.measure import Measurement
-from legibility.model import LegibilityModel
-from legibility.trigger import APPROACH, DONE, FACE_SIGN, READ, UNREADABLE, WAIT, ReadTrigger
+from signnav.legibility.measure import Measurement
+from signnav.legibility.model import LegibilityModel
+from signnav.legibility.trigger import APPROACH, DONE, FACE_SIGN, READ, UNREADABLE, WAIT, ReadTrigger
 
 CALIB = {
     "angles": [

@@ -1,27 +1,26 @@
+# Python
 __pycache__/
 *.pyc
-debug_out/
+*.egg-info/
+.pytest_cache/
+build/
+dist/
+
+# Inputs (datasets, videos, recorded walks) and run outputs stay on disk, not in git
+data/
+runs/
 *.npz
 *.mov
 *.mp4
-.pytest_cache/
-calib_runs/
-sim_runs/
-data/
-debug_*/
-debug_*_run.txt
-debug_signgapore/
 
-# local crops for the prompt playground (dataset images are not ours to redistribute)
+# Local calibration fit (main.py --legibility); absent = best-sighting tracker mode
+legibility_calib.json
+
+# Test fixtures made from sign-sim (kept local, by choice)
+tests/fixtures/
+
+# Notebooks: local crops for the prompt playground (dataset images are not ours to redistribute)
 notebooks/samples/*
 !notebooks/samples/.gitkeep
-.ipynb_checkpoints/
-
-# experiment output and local scratch (kept on disk, not in git)
-compare_*.txt
-debug_signgapore_*.txt
-vlm_eval_v*
-plate_timing/
-tests/fixtures/
 notebooks/prompt_playground.ipynb
-recordings/
+.ipynb_checkpoints/

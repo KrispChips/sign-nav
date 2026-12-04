@@ -1,4 +1,4 @@
-"""The live link (live.py, main.py --speak-to/--imu-from) against tools/fake_phone.py."""
+"""The live link (live.py, main.py --speak-to/--imu-from) against scripts/fake_phone.py."""
 import json
 import socket
 import socketserver
@@ -9,9 +9,9 @@ from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import fake_phone  # noqa: E402
-from live import PhoneSpeaker, TcpImu, parse_addr  # noqa: E402
+from signnav.live import PhoneSpeaker, TcpImu, parse_addr  # noqa: E402
 
 
 def free_port():
@@ -142,7 +142,7 @@ def test_main_live_against_fake_phone(monkeypatch, tmp_path, corridor_video, cap
     fake_phone.SpeechHandler.spoken = []
     servers = fake_phone.serve(str(corridor_video), host="127.0.0.1", http_port=ports[0],
                                speech_port=ports[1], imu_port=ports[2], fps=10, loop=False)
-    import main as main_mod      # (time.sleep left alone: the fake phone plays in real time)
+    from signnav import main as main_mod      # (time.sleep left alone: the fake phone plays in real time)
     monkeypatch.setattr(sys, "argv", [
         "main.py", "--source", f"http://127.0.0.1:{ports[0]}/frames.mjpg", "--no-reconnect",
         "--speak-to", f"127.0.0.1:{ports[1]}", "--imu-from", f"127.0.0.1:{ports[2]}",
@@ -204,7 +204,7 @@ def test_main_asks_for_the_goal_by_voice(monkeypatch, tmp_path, corridor_video, 
                                        "utt": "2"})
     th = threading.Thread(target=user, daemon=True)
     th.start()
-    import main as main_mod
+    from signnav import main as main_mod
     monkeypatch.setattr(sys, "argv", [
         "main.py", "--source", f"http://127.0.0.1:{ports[0]}/frames.mjpg", "--no-reconnect",
         "--speak-to", f"127.0.0.1:{ports[1]}", "--imu-from", f"127.0.0.1:{ports[2]}",

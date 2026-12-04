@@ -1,8 +1,8 @@
 """memory.py: the step-2 graph built from heading, junction events, signs and room plates."""
 import pytest
 
-from direction import arrow_angle
-from memory import Memory, TurnDetector, snap
+from signnav.direction import arrow_angle
+from signnav.memory import Memory, TurnDetector, snap
 
 
 def walk(m, t0, t1, yaw, dt=0.1):
@@ -149,14 +149,14 @@ def test_axes_independent_of_gyro_offset(start_yaw):
 
 
 def _goal(goal="014-190"):
-    from roomid import rule_for_goal
-    from targets import parse_target
+    from signnav.roomid import rule_for_goal
+    from signnav.targets import parse_target
     rule = rule_for_goal(goal)
     return parse_target(goal, rule), rule
 
 
 def test_entries_from_read_levels_and_plates():
-    from memory import entries_from_read
+    from signnav.memory import entries_from_read
     target, rule = _goal()
     signs, rooms = entries_from_read(
         [{"text": "014-190", "arrow": "left"}, {"text": "Building 14", "arrow": "right"},
@@ -165,7 +165,7 @@ def test_entries_from_read_levels_and_plates():
     by = {t: (a, lvl) for t, a, lvl in signs}
     assert by["014-190"] == (-90.0, "EXACT")
     assert by["Building 14"] == (90.0, "BUILDING")    # not inside building 14 yet: a direction
-    from matcher import Context
+    from signnav.matcher import Context
     signs, _ = entries_from_read([{"text": "Building 14", "arrow": "right"}], 0.0, "facing",
                                  target, rule, context=Context(user_building=14))
     assert signs[0][2] is None                         # inside it: context only
@@ -175,7 +175,7 @@ def test_entries_from_read_levels_and_plates():
 
 
 def test_read_into_graph_end_to_end():
-    from memory import entries_from_read
+    from signnav.memory import entries_from_read
     target, rule = _goal()
     m = Memory()
     m.start(0.0, 0.0)
