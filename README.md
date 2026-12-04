@@ -1,15 +1,40 @@
-# Sign reading + intersection demo (iPhone now, Meta glasses later)
+# sign-nav
 
-Pipeline, all on the PC:
+Reads wayfinding signs through Ray-Ban Meta glasses for blind and low-vision walkers, guides
+toward a goal the user names, and keeps a small memory of the walk. The user stays in charge:
+sign-nav says what the signs say and what it has seen, not what to do.
 
 ```
-frames + IMU ──► undistort ──► Grounding DINO ──► tracker (keeps BEST sighting per sign)
-                                                       │  when good enough, or when sign is lost
-                                                       ▼
-            speech ◄── describe() ◄── arrow → user frame ◄── Gemma 4 E4B ◄── perspective-rectified crop
-
-undistorted frame ──► Depth Anything V2 (ONNX) ──► farness profile ──► opening detector ──► camera side → user side ──► speech
+glasses ──Bluetooth──► phone app (android/) ──Wi-Fi / Tailscale / USB──► PC (all the work)
+   ▲   camera, head motion, voice                                            │
+   └──────────── speech + earcons, played on the glasses ◄───────────────────┘
 ```
+
+On the PC (`sign-nav`, `src/signnav/main.py`):
+
+```
+frame ──► Grounding DINO ──► tracker (best sighting per sign) ──► OCR / CLIP filter ──┬─► door plate? plain OCR
+                                                                                      └─► Gemma 4 E4B (Ollama) on the rectified crop
+                                                                                                │
+      goal (asked by voice at start-up) ──► target parser + sign matcher ──► guide ◄────────────┘
+                                                                              │
+frame ──► Depth Anything V2 ──► hallways / entrances / open areas ──► walk memory (junction graph) ──► what gets said
+```
+
+Status (December 2026):
+
+- **Works live** on the glasses through the phone app, and on recorded walks (video files or
+  `sign-nav-record` folders with the glasses' motion).
+- **Step 1, goal guidance** (`docs/step1-goal.md`): done. Voice is the main input.
+- **Step 2, memory of the walk** (`docs/step2-memory.md`): graph, signs into the graph, junction
+  earcon + sign hints, "where am I" / "what's here" are built. A recorded re-walk of the demo
+  route with motion is still to do; step counting isn't in yet.
+- **Arrow classifier** (`docs/arrow-classifier-integration.md`): built, **off by default**; it
+  missed its acceptance bars and is parked until sign-sim's detector learns map negatives.
+- **Legibility estimator**: built, **off in live runs** (no `legibility_calib.json`); signs are
+  read at their best sighting instead.
+- Glasses gestures (DAT Inputs) delivered no events on the current firmware; the phone's
+  **Read it** button and voice cover the same commands.
 
 ## Repository layout
 
@@ -18,30 +43,35 @@ src/signnav/       the package: live loop (main.py), perception, guide, walk mem
                    evaluation/ (Gemma reading eval, SiGNgapore goal pairs)
 scripts/           standalone tools: replays, scoring, arrow evals, fake phone, camera calibration
 tests/             pytest suite (helpers: corridor_world.py, sg_dataset.py, render.py)
-config/buildings/  room numbering per building
-docs/              specs and results (step1-goal, step2-memory, LIVE, arrow classifier)
-android/           the phone app (glasses stream, speech, voice, motion)
-notebooks/         prompt playground
+config/buildings/  optional room-numbering overrides per building
+docs/              specs and results (LIVE, step1-goal, step2-memory, arrow classifier)
+android/           the phone app (glasses stream, speech, earcons, voice, motion)
+notebooks/         prompt playground (local)
 data/              inputs, not in git: datasets, data/videos/walk.mp4, data/recordings/
 runs/              outputs, not in git: debug dirs, annotated videos, eval runs
 ```
 
-The library modules (paths under `src/`):
+Modules (under `src/signnav/`):
 
-| File | Role | Changes for glasses? |
-|---|---|---|
-| `signnav/sources.py` | frames, camera undistortion, IMU | **Yes, only this** (new frame generator + calibration file) |
-| `signnav/detector.py` | open-vocab sign detection | No |
-| `signnav/rectify.py` | quad fit, homography warp, true aspect from intrinsics, frontality | No |
-| `signnav/tracker.py` | tracking + best-sighting selection | Maybe tune thresholds |
-| `signnav/direction.py` | bearing, heading, wall-sign arrow mapping | No |
-| `signnav/vlm.py` | Gemma via Ollama, JSON output | No |
-| `signnav/signfilter.py` | OCR + CLIP check of each track's best crop before Gemma | No |
-| `signnav/targets.py`, `signnav/entries.py`, `signnav/matcher.py`, `signnav/facilities.py` | target parser + sign matcher (pure Python) | No |
-| `config/buildings/*.yaml` | room numbering per building | Per building, not per device |
-| `signnav/legibility/` | when is a sign legible enough to read, and how much closer to get | Recalibrate on glasses footage |
-| `signnav/intersection.py`, `signnav/intersection_replay.py` | hallways, entrances, open areas from monocular depth; offline replay/tuning | Set `--eye-height`, and `--calib`/`--hfov` |
-| `signnav/main.py` | the loop, TTS, debug logging | No |
+| Module | Role |
+|---|---|
+| `main.py` | the loop: sources, perception, guide, memory, speech, debug logs, annotated video |
+| `sources.py`, `record.py`, `live.py` | frames (video, stream, recording), undistortion, IMU / glasses motion; recording walks; phone links (speech, input, yaw) |
+| `pipeline.py` | frame hub: depth thread and sign loop run side by side |
+| `detector.py`, `tracker.py`, `rectify.py` | open-vocabulary sign detection, tracking + best sighting, perspective rectification |
+| `signfilter.py` | OCR + CLIP check of each track's crop before Gemma |
+| `plates.py` | simple door plates read with plain OCR, no Gemma |
+| `vlm.py` | Gemma via Ollama, prompt versions, JSON output |
+| `arrows.py` | arrow finder / classifier from sign-sim (off by default) |
+| `direction.py` | bearing, heading, wall-sign arrow mapping |
+| `targets.py`, `entries.py`, `matcher.py`, `roomid.py`, `facilities.py` | goal parser + sign matcher, any room numbering |
+| `goal_intake.py`, `spoken_numbers.py`, `commands.py` | asking for the goal, "two fourteen" -> 214, what the user's words mean |
+| `guide.py` | per read: speak, ask, note, or arrival |
+| `intersection.py`, `intersection_replay.py` | hallways, entrances, open areas from monocular depth; offline replay |
+| `memory.py`, `narrate.py` | step-2 junction graph of the walk; what gets said from it |
+| `annotate.py` | the side-by-side annotated video |
+| `legibility/` | when a sign is legible enough to read (not used live, see below) |
+| `evaluation/` | Gemma reading eval (`vlm_eval`), SiGNgapore goal pairs (`eval_signgapore`) |
 
 ## Setup (PC)
 
@@ -58,35 +88,110 @@ older builds like cu126 load but fail on the first GPU op. The detector then fal
 
 Grounding DINO tiny, CLIP ViT-B/32 and Depth Anything V2 small (int8 ONNX) download from
 Hugging Face on first run. RapidOCR's models ship inside its wheel. A GPU helps a lot (CPU works, slowly).
+The arrow classifier and detector (optional) come from the sibling `../sign-sim` checkout.
 
-## 1. Record test walks with the iPhone
+## Quick start
 
-- Settings > Camera > Formats > **Most Compatible** (H.264, so OpenCV can read it).
-- Use the **0.5x ultra-wide** lens (closest to the glasses' field of view).
-- Strap the phone to your head. Don't aim it at signs.
-- Record IMU at the same time with any sensor-logging app, then convert to CSV with
-  columns `t,yaw_deg` (or `t,gyro_z` in rad/s). Yaw must **increase when you turn right**;
-  if not, pass `--gyro-sign -1`.
-- To sync video and IMU, do a sharp head shake at the start. Find the time in each
-  and pass the difference as `--imu-offset`.
-
-## 2. Calibrate the ultra-wide (once)
-
-Film a printed checkerboard, covering the frame edges and corners, at the same resolution you record at:
-```bash
-python scripts/calibrate.py --video board.mov --cols 9 --rows 6 --square 0.025 --out iphone_uw.npz
+**Live, with the glasses**: build and install the phone app, start the stream, then on the PC
+(full walkthrough, protocol and troubleshooting in [`docs/LIVE.md`](docs/LIVE.md)):
+```powershell
+sign-nav --source http://<phone>:8080/frames.mjpg --speak-to <phone>:9002 --imu-from <phone>:9003 --hfov 70 --out-video live.mp4 --show
 ```
-Without calibration the demo assumes `--hfov 100` with no distortion, which is fine for a first run
-but makes bearings and rectification worse at the image edges.
+Once everything has loaded it asks "Where would you like to go?". Say a room number, a name, or
+both, confirm with "yes", and walk. `--goal 214` skips the question; `--announce all` reads
+every sign, no goal.
 
-## 3. Run
-
-```bash
-sign-nav --source walk.mov --imu walk_imu.csv --calib iphone_uw.npz --show
+**Record a walk, replay it later** (same frames, same glasses motion, one clock):
+```powershell
+sign-nav-record --phone <phone> --note "entrance to 014-190"   # say "mark" or press Read it at junctions
+sign-nav --source data\recordings\<folder> --hfov 70 --no-tts --out-video replay.mp4
 ```
-Live, any stream OpenCV can open works, e.g. `--source rtsp://<phone-ip>:8554/live`, or the
-webcam index if the iPhone shows up as a camera on your PC. Live IMU: send UDP JSON
-`{"yaw_deg": 12.3}` to `--udp-imu 9001`.
+
+**A plain video** (no motion; `scripts/visual_yaw.py` can estimate yaw from the video):
+```bash
+sign-nav --source data/videos/walk.mp4 --hfov 69 --goal 014-190 --no-tts --out-video guided.mp4 --commands
+```
+`--commands` lets you type what the user would say. Without the phone at all,
+`scripts/fake_phone.py` stands in for it (a line is speech; `!button`, `!select`, `!capture`,
+`!nav left` are buttons and gestures).
+
+### Other cameras
+
+Any stream or file OpenCV opens works as `--source` (an RTSP URL, a webcam index, an iPhone
+video recorded as H.264 "Most Compatible" with the 0.5x lens). IMU from a CSV (`--imu`, columns
+`t,yaw_deg` or `t,gyro_z`, `--imu-offset`, `--gyro-sign -1` if yaw decreases turning right) or
+UDP JSON `{"yaw_deg": 12.3}` (`--udp-imu 9001`).
+
+Calibrate a camera once from a checkerboard video at the recording resolution and orientation:
+```bash
+python scripts/calibrate.py --video board.mov --cols 9 --rows 6 --square 0.025 --out glasses.npz
+```
+then pass `--calib glasses.npz`. Without it set `--hfov` (glasses ~70 in portrait); bearings,
+rectification and hallway widths depend on it.
+
+## Guidance to a goal (`guide.py`, `goal_intake.py`)
+
+Only what helps reach the goal is spoken. Any numbering works without setup (`014-190`, `A140`,
+`C2.15`, `1200`, a name; spoken numbers like "two fourteen" too); `--rule` picks a YAML override.
+After the goal it asks what the user already knows about the way and never overrides it: a
+sign that disagrees is said with "You said ...; it's your call". Wording says what signs say,
+not what to do. Per OCR-confirmed read the guide (spec in `docs/step1-goal.md`) decides:
+**spoken** (the goal, a range / building / wing / floor containing it, a lift when it's on
+another floor, matching arrows that disagree), **arrival** (the goal's own plate; guidance
+stops), **asked** ("Sign on your left. Want to hear it?"), or **noted** (safety signs, other
+rooms' plates; kept for the memory).
+
+Voice commands (recognised on the phone, meaning decided on the PC in `commands.py`): "read it"
+/ "yes" (the offered sign, or the newest one read), "repeat" / "what was that", "I usually go
+left" (kept as the user's route knowledge), "stop guiding", and from the memory "where am I",
+"what's here", "which way did the sign say", "more detail" / "less detail". The **Read it**
+button and a glasses tap do the same as "read it". Speech the PC can't place (someone else
+talking) is ignored unless it has just asked a question.
+
+Decisions go to `runs/debug_out/reads.jsonl` (`guide` field), inputs and answers to `guide.jsonl`.
+Replay recorded reads through the guide in seconds (no video, GPU or Gemma):
+```powershell
+python scripts/guide_replay.py --goal 014-190                     # every run in runs/debug_out/reads.jsonl
+python scripts/guide_replay.py --goal A140 --run 7 --all --say "5:it's on the left"
+```
+
+## Memory of the walk (`memory.py`, `narrate.py`)
+
+Step 2 (spec: `docs/step2-memory.md`): a topological graph built while walking. Junctions,
+entrances and open areas from the depth detector are nodes; the walked corridors between them
+are edges, oriented by head yaw; signs and room plates are attached to the node and way out
+they point to, as votes for the goal. `memory.json` in the debug folder holds the graph;
+`--no-memory` turns it off.
+
+What gets said (Brief by default, "more detail" for Detailed): at a junction a short
+**earcon** plays instead of "Hallway left."; once signs clearly say which way the goal is (at
+least two, more than any other way) one hint follows, e.g. "Signs said 214, left." Ties are
+"signs disagree"; nothing is said when the votes aren't there.
+
+Offline, from a run's logs (`route_score.py` reports wrong hints apart from silences: a
+wrong direction is costly, silence is cheap):
+```powershell
+python -m signnav.intersection_replay replay runs/walk_depth.npz --json data/walk_events.json   # junction events
+python scripts/visual_yaw.py data/videos/walk.mp4 --hfov 69 --out data/walk_yaw.csv             # yaw, if the walk has no IMU
+python scripts/memory_replay.py --yaw data/walk_yaw.csv --events data/walk_events.json --reads runs/debug_out/reads.jsonl --goal 014-190 --sketch graph.png
+python scripts/route_score.py --route data/walk_route.json --yaw data/walk_yaw.csv --events data/walk_events.json --reads runs/debug_out/reads.jsonl
+```
+
+## Door plates (`plates.py`)
+
+Every tracked sign's current view is OCR'd (~10 ms). A view with exactly one confident room ID,
+at most two short names, no arrow and not cut off at the frame edge, seen that way on
+`--plate-views` (2) views in a row, is read right there without Gemma. Small plates used to
+leave the view before the tracker's quality bar was met. `--no-fast-plates` sends them to Gemma.
+
+## Arrows (`arrows.py`, off by default)
+
+Gemma gets about 70% of arrows right and almost never reports diagonals. `--arrow-model auto`
+adds sign-sim's arrow classifier (with `--arrow-detector auto`, its YOLO arrow detector):
+arrows found on the sign are paired with Gemma's entries and decide whose arrow wins
+(`--arrow-unsure gemma|unclear`), and unsettled arrows are looked at again on closer views.
+It improved arrows on SiGNgapore2D but missed the acceptance bars set in advance, so it stays
+off. Results and next steps: `docs/arrow-classifier-integration.md`.
 
 ## Distractor filter (lights, outlets, paintings, ...)
 
@@ -122,8 +227,8 @@ Given what the user asked for and what the VLM read off a sign: does this sign h
 Pure Python (no I/O except loading a building config, no ML; `rapidfuzz` for fuzzy text).
 
 ```python
-from targets import load_rule, parse_target
-from matcher import Context, match_sign
+from signnav.targets import load_rule, parse_target
+from signnav.matcher import Context, match_sign
 
 rule = load_rule("multi_building")                 # config/buildings/multi_building.yaml
 target = parse_target("014-100", rule)             # building 14, room 100, floor 1
@@ -174,10 +279,50 @@ format no config covers yet), self-consistency 100% (1241 targets), 0 false EXAC
 negatives. Self-consistency only shows the matcher finds an entry when asked for it; it is
 not a measure of parsing accuracy (that's what the hand labels are for).
 
+## Reader prompts (`vlm.py`, `evaluation/vlm_eval.py`)
+
+From 3479 entries whose text Gemma read in the calibration run: arrows were right 62% of the
+time. Diagonals are almost never reported (up-left right 2%, read as left 46%); labels of this
+place such as floor markers "L2" get an invented arrow (20% read as up); left/right confusions
+(18% / 9%). Signs whose entries share one arrow: 76%; signs whose entries point different
+ways: 59%. Angle and distance barely matter, so this is the reader, not the pipeline. Answers
+are unstable (only 18% of entries get the same arrow in every view) but correlated within a
+sign, so majority votes help little (3 reads: 64.7% -> 68.4%).
+
+`vlm.py` has prompt versions (`--prompt`): `v1` (original), `v2` (arrow glyph key, diagonals kept, one
+arrow can serve several lines, "none" for labels of this place incl. floor markers), `v3`
+(list the arrows first with where they are, then entries reference an arrow id), `v4` (the
+default), `v5` (escalator ways, symbols as places), `v6` (v4 with worked examples). Compare:
+
+```powershell
+python -m signnav.evaluation.vlm_eval --gt data\SiGNgapore2D\gt\gt_annotation.json --images data\SiGNgapore2D\images --prompts v1 v2 v3 --cache runs\calib_runs\v1\cache
+```
+Result (80 signs x 2 views): v4 is the default. v1 / v2 / v4: arrows exact 70.9 / 75.4 /
+74.7%, within 45 deg 77.2 / 84.0 / 83.2%, "none" 67.3 / 81.0 / 87.5%, text recall 62.3 / 65.2 /
+65.8%, annotated pictograms reported 10.6 / 9.7 / 25.5%, translations returned 5 / 25 / 0.
+v4's extra unmatched entries are mostly real unannotated text (distances, "AED") and
+pictogram names; genuinely made-up ones ("Steven Medicine Center") are as rare as with v1.
+Not solved by prompting: diagonal arrows (~0-2% for every prompt, reported as left/right)
+and signs whose entries point different ways (~73%); hence the arrow classifier work above.
+`--think` lets Gemma reason first: ~5 points better arrows, ~10x slower.
+
+It reads each calibration sign at its closest view from two angles (the same views as the
+calibration run, so v1 comes from its cache), and prints text recall, arrow accuracy (exact and
+within 45 degrees), split by one-arrow vs mixed-arrow signs, straight / diagonal / "none", the
+share of entries given the same arrow from both views, and invented entries per read. Add
+`--model <ollama tag>` to try a larger model.
+
 ## Legibility estimator (`legibility/`)
 
 Decides, per sighting, whether a sign's text is large enough to read now and, if not, how
-much closer to get. Not wired into `main.py` yet: it needs a real `legibility_calib.json` first.
+much closer to get. `main.py` uses it when `legibility_calib.json` exists (`--legibility` for
+another path, `--no-legibility` to ignore it); otherwise each sign is read at its best
+sighting. **Live runs currently go without it**: a refit tested on a `walk.mp4` replay spoke
+7 signs against 47 without it (most tracks stuck at "get closer"), so the file is not kept.
+The read delay was cut through the tracker instead (`--patience 0.3`, `--lost-after 0.5`).
+Check recall on a walk replay before turning it back on. With a calibration, the overlay shows
+measured text height / threshold and the trigger's decision ("closer x1.8", "read", "face
+sign"), and per-sighting decisions go to `runs/debug_out/legibility.jsonl`.
 
 - `measure.py` (Part A): from the rectified crop, the OCR **detector** (no recognizer, same
   320 px settings as the filter) finds text lines. Line height = width at half maximum of the
@@ -272,122 +417,10 @@ Dry run without Gemma or the dataset (OCR stand-in reader, rendered signs; outpu
 `simulate --synthetic 20 --reader ocr`. Here: 0.85 reads/sign, 79% final recall vs a 94%
 reader ceiling, which says nothing about Gemma: the stand-in's cross-check can't fail.
 
-## Live demo (Meta glasses or iPhone footage)
-
-`main.py` reads a sign when its text is legible, using `legibility_calib.json` (from
-`legibility.calibrate fit`; pass another with `--legibility`, or `--no-legibility` for the old
-best-quality-view behaviour). Per tracked sign, every sighting is measured and its read
-trigger decides: wait, read, get closer (by how much), or face the sign. A read goes through
-the distractor filter, then Gemma (prompt v4); it is spoken only if its printed text is
-confirmed by OCR on the same view (pictogram names are exempt), otherwise the sign is read
-again closer, and given up after two failures.
-
-```powershell
-sign-nav --source glasses_walk.mp4 --calib glasses.npz --no-tts --out-video annotated.mp4
-```
-- Calibrate the glasses camera once with `calibrate.py` on a checkerboard video recorded with
-  the glasses, in the same orientation and resolution as your walks (`--calib glasses.npz`).
-  Without it, set `--hfov` to the horizontal field of view; angles and rectification depend on it.
-- The overlay shows, per sign, measured text height / threshold and the trigger's decision
-  ("closer x1.8", "legible, confirming", "read", "face sign"); the chat log marks reads that
-  OCR didn't confirm. Per-sighting decisions are in `runs/debug_out/legibility.jsonl`.
-- Signs with no readable text (pure pictograms) are not read until a pictogram calibration
-  exists (SiGNgapore2D's selected signs had none).
-
-## Reader prompts and arrows (`vlm.py`, `vlm_eval.py`)
-
-From 3479 entries whose text Gemma read in the calibration run: arrows were right 62% of the
-time. Diagonals are almost never reported (up-left right 2%, read as left 46%); labels of this
-place such as floor markers "L2" get an invented arrow (20% read as up); left/right confusions
-(18% / 9%). Signs whose entries share one arrow: 76%; signs whose entries point different
-ways: 59%. Angle and distance barely matter, so this is the reader, not the pipeline. Answers
-are unstable (only 18% of entries get the same arrow in every view) but correlated within a
-sign, so majority votes help little (3 reads: 64.7% -> 68.4%).
-
-`vlm.py` now has prompt versions: `v1` (original), `v2` (arrow glyph key, diagonals kept, one
-arrow can serve several lines, "none" for labels of this place incl. floor markers), `v3`
-(list the arrows first with where they are, then entries reference an arrow id). Compare:
-
-```powershell
-python -m signnav.evaluation.vlm_eval --gt data\SiGNgapore2D\gt\gt_annotation.json --images data\SiGNgapore2D\images --prompts v1 v2 v3 --cache runs\calib_runs\v1\cache
-```
-Result (80 signs x 2 views): v4 is the default. v1 / v2 / v4: arrows exact 70.9 / 75.4 /
-74.7%, within 45 deg 77.2 / 84.0 / 83.2%, "none" 67.3 / 81.0 / 87.5%, text recall 62.3 / 65.2 /
-65.8%, annotated pictograms reported 10.6 / 9.7 / 25.5%, translations returned 5 / 25 / 0.
-v4's extra unmatched entries are mostly real unannotated text (distances, "AED") and
-pictogram names; genuinely made-up ones ("Steven Medicine Center") are as rare as with v1.
-Not solved by prompting: diagonal arrows (~0-2% for every prompt, reported as left/right)
-and signs whose entries point different ways (~73%).
-
-It reads each calibration sign at its closest view from two angles (the same views as the
-calibration run, so v1 comes from its cache), and prints text recall, arrow accuracy (exact and
-within 45 degrees), split by one-arrow vs mixed-arrow signs, straight / diagonal / "none", the
-share of entries given the same arrow from both views, and invented entries per read. Add
-`--model <ollama tag>` to try a larger model.
-
-## Guidance to a goal (`--goal`, `guide.py`)
-
-```powershell
-sign-nav --source data/videos/walk.mp4 --hfov 69 --goal 014-190 --out-video guided.mp4 --commands
-```
-With `--goal` only what helps reach it is spoken (`--announce all` reads every sign again).
-Any numbering works without setup (`014-190`, `A140`, `C2.15`, `1200`, a name); `--rule`
-picks a YAML override. Per OCR-confirmed read the guide (`guide.py`, spec in
-`docs/step1-goal.md`) decides: **spoken** (the goal, a range / building / wing / floor
-containing it, a lift when it's on another floor, matching arrows that disagree), **arrival**
-(the goal's own plate; guidance stops), **asked** ("Sign on your left. Want to hear it?"),
-or **noted** (safety signs, other rooms' plates; kept for step 2). It first asks what the user
-already knows about the way and never overrides it: a sign that disagrees is said with
-"You said ...; it's your call". Wording says what signs say, not what to do.
-`--commands` lets you type what the user would say ("read it", "repeat", "I usually go
-left"); the phone link for speech comes next. Decisions go to `reads.jsonl` (`guide` field),
-inputs and answers to `guide.jsonl`; the video's chat panel greys out noted signs.
-
-Replay recorded reads through the guide in seconds (no video, GPU or Gemma):
-```powershell
-python scripts/guide_replay.py --goal 014-190                     # every run in runs/debug_out/reads.jsonl
-python scripts/guide_replay.py --goal A140 --run 7 --all --say "5:it's on the left"
-```
-
-## Annotated video
-
-```bash
-sign-nav --source data/videos/walk.mp4 --hfov 69 --no-tts --out-video annotated.mp4
-```
-Left: the video with sign boxes (orange = still collecting sightings, green = sent to Gemma,
-red = rejected by the filter),
-a bird's-eye inset of the depth scan (bottom left: walls in white, gaps green = hallway,
-yellow = entrance, blue = open side, red = undecided, and the measured corridor width),
-and a red flash on each hallway / entrance / open-area event.
-Right: a chat log, newest at the bottom. Each sign card shows the crop Gemma saw, "reading..."
-until it answers, then the spoken sentence and every entry with its arrow. Opening events get
-their own cards ("shown only" for entrances unless `--speak-entrances`). One output frame per processed frame, so it plays at real speed.
-If ffmpeg is on PATH the file is re-encoded to H.264; otherwise it stays mp4v (VLC plays it).
-Works together with `--show`, which then shows the same side-by-side view live.
-
-## Debugging
-
-Everything lands in `runs/debug_out/`:
-- `trackNNNN.jpg`: the exact crop sent to Gemma (check rectification here first)
-- `reads.jsonl`: raw model output, parsed entries, quality, bearing, wall/facing decision, and what was spoken
-
-The `--show` window draws tracks: orange = still collecting sightings, green = sent to the VLM.
-
-- `filter.jsonl`: every filter decision: track, attempt, quality, keep, reason
-  (`ocr:0 chars, clip:-0.41`), raw OCR lines with confidences, time taken
-- `rejected/trackNNNN_aK_<reason>.jpg`: every crop the filter rejected
-- `summary.json` (also printed at the end): boxes dropped by distractor labels, crops checked,
-  kept by OCR, rejected by OCR, rescued by CLIP, rejected, sent to the VLM
-- `intersections.jsonl`: per frame, the scan (x, z per column), fitted walls, corridor width,
-  gaps (distance range, width, track), events and what was spoken (or why the frame was skipped)
-- `<kind>_NNNNN.Ns.jpg`: the frame at each hallway / entrance / open-area event
-
-Knobs: `--ready-q` (lower = read earlier but from worse views), `--box-thr` (detector
-confidence), `--fps`. Wall vs facing thresholds are in `direction.mounting()`.
-
 ## Hallways, entrances and open areas (`intersection.py`)
 
-What gets announced:
+What gets detected (with the walk memory on, a hallway is an earcon plus any sign hint, see
+above; these sentences are what Detailed mode and `--no-memory` say):
 | event | when | said |
 |---|---|---|
 | hallway | a gap in a side wall at least `--hall-min` (1.4 m) wide: another corridor | *"Hallway ahead on your left."*, *"Hallways cross ahead, on both sides."*, *"Hallway ends ahead; it goes left and right."* (T, wall ahead), *"Hallway turns left ahead."* |
@@ -463,15 +496,46 @@ the model runs (for the GPU: `pip uninstall onnxruntime && pip install onnxrunti
 looks per gap but decisions come sooner, e.g. a crossing may be announced side by side
 ("Hallway ahead on your right." then "Hallway on your left too.").
 
-## Moving to the glasses
+## Annotated video
 
-Write a generator like `video_frames()` that yields `Frame(image, t, K, yaw_deg)` from the
-glasses stream and the glasses IMU, recalibrate with `calibrate.py` on glasses footage,
-and keep everything else. Hook `Announcer.say()` into your navigation stack's speech output.
+```bash
+sign-nav --source data/videos/walk.mp4 --hfov 69 --no-tts --out-video annotated.mp4
+```
+Left: the video with sign boxes (orange = still collecting sightings, green = sent to Gemma,
+red = rejected by the filter),
+a bird's-eye inset of the depth scan (bottom left: walls in white, gaps green = hallway,
+yellow = entrance, blue = open side, red = undecided, and the measured corridor width),
+and a red flash on each hallway / entrance / open-area event.
+Right: a chat log, newest at the bottom. Each sign card shows the crop Gemma saw, "reading..."
+until it answers, then the spoken sentence and every entry with its arrow. Opening events get
+their own cards ("shown only" for entrances unless `--speak-entrances`). One output frame per processed frame, so it plays at real speed.
+If ffmpeg is on PATH the file is re-encoded to H.264; otherwise it stays mp4v (VLC plays it).
+Works together with `--show`, which then shows the same side-by-side view live.
+
+## Debugging
+
+Everything lands in `runs/debug_out/`:
+- `trackNNNN.jpg`: the exact crop sent to Gemma (check rectification here first)
+- `reads.jsonl`: raw model output, parsed entries, quality, bearing, wall/facing decision, and what was spoken
+
+The `--show` window draws tracks: orange = still collecting sightings, green = sent to the VLM.
+
+- `filter.jsonl`: every filter decision: track, attempt, quality, keep, reason
+  (`ocr:0 chars, clip:-0.41`), raw OCR lines with confidences, time taken
+- `rejected/trackNNNN_aK_<reason>.jpg`: every crop the filter rejected
+- `summary.json` (also printed at the end): boxes dropped by distractor labels, crops checked,
+  kept by OCR, rejected by OCR, rescued by CLIP, rejected, sent to the VLM
+- `intersections.jsonl`: per frame, the scan (x, z per column), fitted walls, corridor width,
+  gaps (distance range, width, track), events and what was spoken (or why the frame was skipped)
+- `<kind>_NNNNN.Ns.jpg`: the frame at each hallway / entrance / open-area event
+
+Knobs: `--ready-q` (lower = read earlier but from worse views), `--box-thr` (detector
+confidence), `--fps`. Wall vs facing thresholds are in `direction.mounting()`.
 
 ## Known limits
 
-- Heading = smoothed head yaw. If your nav stack has a better body heading, use it in `Heading`.
+- Heading = smoothed head yaw. The glasses' yaw drifts slowly; it is only used relative to the
+  smoothed heading. Visual yaw from video drifts more, especially while looking around.
 - Hallway detection: glass walls look like openings; widths scale with `--eye-height` and the
   camera's FOV (calibrate the glasses, or set `--hfov` right); a person stopping or turning
   their head mid-gap (without IMU) can split one gap into two; T junctions passed off-centre
@@ -479,6 +543,10 @@ and keep everything else. Hook `Announcer.say()` into your navigation stack's sp
   everything slows, lower `--depth-long-side` (e.g. 392) or run depth on the CPU.
 - The head-turn pause only covers glances. A turn held longer than about a second becomes the
   new walking direction, so detection resumes.
+- Memory: one floor only (no lift / stairs edges yet), no step counting yet, so distances in
+  the graph are rough. Signs read after a turn arrive too late to help at that junction.
 - Up/down arrows on wall-mounted signs are ambiguous by convention; they're announced as such.
-- Grounding DINO is slow per frame. Once it works, auto-label your recordings with it and
-  train a small YOLO for the real-time detector.
+  Diagonal arrows are rarely read right (see Arrows).
+- Pure pictogram signs are not read in legibility mode (no pictogram calibration).
+- Grounding DINO is slow per frame (~0.7 s). Once it works, auto-label recordings with it and
+  train a small real-time detector (YOLOE vs Grounding DINO is on the list).
