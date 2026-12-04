@@ -196,6 +196,8 @@ class Memory:
         d = snap(d)
         if d in node.exits:
             e = self.edges[node.exits[d]]
+            if kind == "entrance" and not e.walked:
+                e.kind = "entrance"     # a doorway seen there beats a corridor only signs implied
         else:
             e = Edge(len(self.edges), a, d, kind=kind)
             self.edges.append(e)

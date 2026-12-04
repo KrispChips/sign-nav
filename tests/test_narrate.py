@@ -99,3 +99,48 @@ def test_one_vote_per_sign():
     m.place(t + 1, "hallway", "left")
     lab = m.edges[m.nodes[m.cur_node].exits[-90]].labels["214"]
     assert lab.votes == 1
+
+
+# ---- junction speech (user 2026-12-04): earcon instead of "Hallway left.", hint once when clear
+
+def test_junction_clear_now_gives_earcon_and_hint_without_the_warning():
+    m, t = corridor_with_votes(left=2, right=1)
+    m.place(t, "hallway", "left")
+    js = narrate.JunctionSpeech()
+    assert js.at_junction(m, t, "left", "214") == ("junction", "Signs said 214, left.")
+    m.sign(t + 1.0, [("214", -90.0, "EXACT")], sign_id=99)
+    assert js.after_sign(m, t + 1.0, "214") is None          # said once, not again
+
+
+def test_junction_nothing_known_is_earcon_only_in_brief():
+    m, t = corridor_with_votes(right=1)
+    m.place(t, "hallway", "right")
+    assert narrate.JunctionSpeech().at_junction(m, t, "right", "214") == ("junction", None)
+    assert narrate.JunctionSpeech().at_junction(m, t, "right", "214", detail="detailed") == \
+        ("junction", "Hallway right. No signs about 214 yet.")
+
+
+def test_junction_hint_comes_late_when_signs_clear_the_margin():
+    m, t = corridor_with_votes()
+    m.place(t, "hallway", "left")
+    js = narrate.JunctionSpeech()
+    assert js.at_junction(m, t, "left", "214") == ("junction", None)
+    m.sign(t + 1.0, [("214", -90.0, "EXACT")], sign_id=1)
+    assert js.after_sign(m, t + 1.0, "214") is None           # one vote: not yet
+    m.sign(t + 2.0, [("214", -90.0, "EXACT")], sign_id=2)
+    assert js.after_sign(m, t + 2.0, "214") == "Signs said 214, left."
+    m.sign(t + 2.5, [("214", -90.0, "EXACT")], sign_id=3)
+    assert js.after_sign(m, t + 2.5, "214") is None           # once per junction
+
+
+def test_junction_hint_not_said_after_the_window_or_once_closed():
+    m, t = corridor_with_votes()
+    m.place(t, "hallway", "left")
+    js = narrate.JunctionSpeech(window=4.0)
+    js.at_junction(m, t, "left", "214")
+    for k, dt in enumerate((5.0, 5.5)):
+        m.sign(t + dt, [("214", -90.0, "EXACT")], sign_id=k)
+    assert js.after_sign(m, t + 5.5, "214") is None
+    js.at_junction(m, t + 6.0, "left", "214")
+    js.close()                                                 # e.g. the guide spoke the sign
+    assert js.after_sign(m, t + 6.5, "214") is None

@@ -187,3 +187,15 @@ def test_read_into_graph_end_to_end():
     best = m.latest_goal_sign()
     assert best[1] == -90 and best[2].goal_level == "EXACT"
     assert m.ways_out()[0].rel == -90
+
+
+def test_entrance_on_a_sign_implied_exit_keeps_entrance_kind():
+    m = Memory()
+    m.start(0.0, 0.0)
+    for t in range(0, 80):
+        m.heading(t / 10, 0.0)
+    m.pending.append((7.5, 90.0, "14", "BUILDING", 1))     # a sign: the goal is right, ahead
+    m.place(8.0, "entrance", "right")
+    n = m.nodes[m.cur_node]
+    e = m.edges[n.exits[90.0]]
+    assert e.kind == "entrance" and "14" in e.labels

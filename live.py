@@ -86,7 +86,9 @@ EVENTS = ("speech", "select", "button", "capture", "nav")
 
 class PhoneSpeaker(_Reconnecting):
     """Sends sentences to the phone app, which speaks them through the glasses.
-    One JSON line each: {"text", "kind": "sign"|"place", "t": unix time, "ttl_s"}. The phone
+    One JSON line each: {"text", "kind": "sign"|"place", "t": unix time, "ttl_s"}, optionally
+    "earcon": "junction" (played first; "text" may then be empty; apps before 2026-12-04 ignore
+    a message with empty text). The phone
     drops a sentence still waiting in its speech queue `ttl_s` after it arrived. Sentences
     decided while the phone is unreachable are held until they expire.
 
@@ -101,9 +103,12 @@ class PhoneSpeaker(_Reconnecting):
         self.events = queue.Queue()
         super().__init__(addr, "speak-to")
 
-    def send(self, text, kind="sign"):
-        self.q.put({"text": text, "kind": kind, "t": round(time.time(), 3),
-                    "ttl_s": self.ttl.get(kind, TTL_S["sign"])})
+    def send(self, text, kind="sign", earcon=None):
+        msg = {"text": text, "kind": kind, "t": round(time.time(), 3),
+               "ttl_s": self.ttl.get(kind, TTL_S["sign"])}
+        if earcon:
+            msg["earcon"] = earcon      # a short sound the app plays in place of / before text
+        self.q.put(msg)
 
     def session(self, s):
         threading.Thread(target=self._watch_close, args=(s,), daemon=True).start()

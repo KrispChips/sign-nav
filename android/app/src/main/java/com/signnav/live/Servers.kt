@@ -138,13 +138,20 @@ class MjpegServer(private val frames: FrameStore, port: Int = 8080) : TcpServer(
  * waiting in the queue `ttl_s` after it ARRIVED is dropped: a hallway warning said late is
  * worse than none. (Arrival time, not "t", so the phone's and PC's clocks needn't agree.)
  *
+ * Optional "earcon": "junction" plays a short sound first (res/raw/earcon_<name>.wav, through
+ * the same TTS queue so it keeps its place); "text" may then be empty (sound only).
+ *
  * The same connection carries the user's input back to the PC ([sendEvent]): one JSON line
  * each, {"event": "speech", "text": ...} for voice, "button" for the Read it button, "select" /
  * "capture" / "nav" (+ "direction") for glasses gestures, with "t" (phone time, unix s).
  * [onSpeaking] says when speech starts and stops (the voice loop pauses meanwhile).
  */
 class SpeechServer(context: Context, port: Int = 9002) : TcpServer(port, "speech") {
-  private data class Msg(val text: String, val kind: String, val arrivedMs: Long, val ttlMs: Long)
+  private data class Msg(val text: String, val kind: String, val arrivedMs: Long, val ttlMs: Long,
+                         val earcon: String = "")
+
+  /** Earcon name -> its sound in res/raw. */
+  private val earcons = mapOf("junction" to R.raw.earcon_junction)
 
   private val queue = LinkedBlockingQueue<Msg>()
   @Volatile private var ready = false
@@ -182,6 +189,7 @@ class SpeechServer(context: Context, port: Int = 9002) : TcpServer(port, "speech
 
   init {
     tts.language = Locale.US
+    earcons.forEach { (name, res) -> tts.addEarcon(name, context.packageName, res) }
     tts.setAudioAttributes(
         AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
@@ -196,9 +204,10 @@ class SpeechServer(context: Context, port: Int = 9002) : TcpServer(port, "speech
       val line = reader.readLine() ?: return
       val msg = runCatching { JSONObject(line) }.getOrNull() ?: continue
       val text = msg.optString("text").trim()
-      if (text.isEmpty()) continue
+      val earcon = msg.optString("earcon").trim().takeIf { it in earcons }.orEmpty()
+      if (text.isEmpty() && earcon.isEmpty()) continue
       val ttl = (msg.optDouble("ttl_s", 10.0) * 1000).toLong()
-      queue.put(Msg(text, msg.optString("kind", "sign"), System.currentTimeMillis(), ttl))
+      queue.put(Msg(text, msg.optString("kind", "sign"), System.currentTimeMillis(), ttl, earcon))
     }
   }
 
@@ -213,13 +222,14 @@ class SpeechServer(context: Context, port: Int = 9002) : TcpServer(port, "speech
       val waited = System.currentTimeMillis() - m.arrivedMs
       if (waited > m.ttlMs) {
         dropped++
-        AppLog.i("speech: dropped (${waited / 1000.0}s old, ttl ${m.ttlMs / 1000.0}s): ${m.text}")
+        AppLog.i("speech: dropped (${waited / 1000.0}s old, ttl ${m.ttlMs / 1000.0}s): ${m.earcon} ${m.text}")
         if (queue.isEmpty()) onSpeaking(false)
         continue
       }
       while (!ready) Thread.sleep(100)
       val id = "u${System.nanoTime()}"
       val done = CountDownLatch(1)
+      // the utterance waited on is the last one queued: the text, else the earcon
       tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
         override fun onStart(utteranceId: String?) {}
         override fun onDone(utteranceId: String?) { if (utteranceId == id) done.countDown() }
@@ -228,10 +238,14 @@ class SpeechServer(context: Context, port: Int = 9002) : TcpServer(port, "speech
         override fun onError(utteranceId: String?, errorCode: Int) { if (utteranceId == id) done.countDown() }
       })
       onSpeaking(true)
-      tts.speak(m.text, TextToSpeech.QUEUE_ADD, null, id)
-      lastSpoken = m.text
+      if (m.earcon.isNotEmpty())
+        tts.playEarcon(m.earcon, TextToSpeech.QUEUE_ADD, null, if (m.text.isEmpty()) id else "$id-e")
+      if (m.text.isNotEmpty()) {
+        tts.speak(m.text, TextToSpeech.QUEUE_ADD, null, id)
+        lastSpoken = m.text
+      }
       spoken++
-      AppLog.i("speech: ${m.kind}: ${m.text}")
+      AppLog.i("speech: ${m.kind}: ${if (m.earcon.isNotEmpty()) "[${m.earcon}] " else ""}${m.text}")
       done.await(30, TimeUnit.SECONDS)
       if (queue.isEmpty()) onSpeaking(false)
     }

@@ -18,7 +18,7 @@ inbound firewall rules.
 |---|---|---|
 | frames | `http://<phone>:8080/frames.mjpg` | MJPEG (`multipart/x-mixed-replace`), newest frame only, `--source` |
 | | `http://<phone>:8080/snapshot.jpg`, `http://<phone>:8080/` | one frame / a page to check it in a browser |
-| speech | `tcp <phone>:9002`, PC → phone | one JSON line per sentence: `{"text": "...", "kind": "sign"\|"place", "t": <unix s>, "ttl_s": 10\|3}` |
+| speech | `tcp <phone>:9002`, PC → phone | one JSON line per sentence: `{"text": "...", "kind": "sign"\|"place", "t": <unix s>, "ttl_s": 10\|3}`, optionally `"earcon": "junction"` (played first; `text` may be empty) |
 | user input | same `tcp <phone>:9002` link, phone → PC | one JSON line per input: `{"event": "speech", "text": "read it", "t": <unix s>, "partial": "true"|"false", "utt": "<n>"}` (voice: partial results while the user talks and the final one after a pause, same `utt`; a command in a partial (read / repeat / stop) is acted on at once and the rest of that utterance ignored), `{"event": "button"}` (the app's **Read it** button), `{"event": "select"}`, `{"event": "capture", "direction": "short_press"}`, `{"event": "nav", "direction": "left"}` (glasses gestures, DAT Inputs). Unknown events are ignored. |
 | head yaw | `tcp <phone>:9003`, phone → PC | JSON lines, one per glasses motion sample (60/s, 30/s if the glasses refuse 60): `{"yaw_deg": <deg, + = turning right>, "t": <unix s>}` plus the raw sample: `"ts"` (sensor s), `"acc_v"` (acceleration along gravity minus gravity, + = up: the step signal), `"acc"`, `"gyro"`, `"mag"` `[x, y, z]`, `"quat"` `[w, x, y, z]` (SDK units). Readers ignore fields they don't know. |
 

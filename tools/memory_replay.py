@@ -22,7 +22,9 @@ from direction import Heading  # noqa: E402
 from memory import Memory  # noqa: E402
 
 
-def build(yaw_rows, events, tau=1.5, rate=10.0, reads=(), goal=None):
+def build(yaw_rows, events, tau=1.5, rate=10.0, reads=(), goal=None, on_place=None, on_read=None):
+    """on_place(memory, event) / on_read(memory, read): called right after each junction event /
+    sign read goes into the graph (the moments main.py speaks)."""
     m, h = Memory(), Heading(tau)
     target = rule = None
     if goal:
@@ -42,8 +44,12 @@ def build(yaw_rows, events, tau=1.5, rate=10.0, reads=(), goal=None):
                 m.start(e["t"], h.value)
             if e["_src"] == "place":
                 m.place(e["t"], e["kind"], e.get("side"))
+                if on_place is not None:
+                    on_place(m, e)
             elif target is not None:
                 feed_read(m, e, target, rule)
+                if on_read is not None:
+                    on_read(m, e)
         if t + 1e-9 < next_t:
             continue
         next_t = t + 1.0 / rate

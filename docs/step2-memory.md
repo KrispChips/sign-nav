@@ -120,9 +120,14 @@ Ideas from PathFinder, NavGraph and related studies (citations still to be verif
 - **Speak only when it changes what the user does.** One sentence, about 8 words or fewer.
 - **Information, credited to its source, never orders**: "Sign said 214, left", not "turn left".
 - **Push little, let the user pull the rest** by voice.
-- **One message per junction.** A goal sign read mid-corridor says "at the next junction" (people
-  turn early when told a direction just before a junction); at the junction itself one merged
-  sentence replaces today's separate hallway announcement.
+- **One warning per junction, never repeated** (user 2026-12-04). A goal sign read mid-corridor
+  says "at the next junction" (people turn early when told a direction just before a junction).
+  At a hallway junction the **junction earcon replaces the spoken "Hallway left."** warning, right
+  away; the signs' hint ("Signs said 214, left.") follows once, as soon as it clears the margin
+  rule: at the junction, or from a sign read up to 4 s later while still at that junction. No
+  hint if the guide's own sentence for that sign already said it. (Chosen over holding the
+  junction message ~1 s for late signs: that delays every warning. On walk.mp4 neither helps:
+  the T's only sign before the turn voted the wrong way, 1 vote, so silence was right.)
 - **Silence is unambiguous**: short earcons (below), so quiet never looks like a crash.
 - **No distances in Brief mode** until step counts and depth are measured to be reliable.
 - **Brief mode by default**; Detailed on request ("more detail" / "less detail").
@@ -132,8 +137,8 @@ Pushed:
 | event | Brief (default) | Detailed adds |
 |---|---|---|
 | goal-relevant sign read mid-corridor | "Sign: 214, left, at the next junction." | when / where it was seen |
-| junction, something known | "Hallway left. Sign said 214, left." | the other ways: "Straight: 300s. Right: nothing known." |
-| junction, nothing known | earcon only | "Junction, no signs." |
+| junction, something known | junction earcon + "Signs said 214, left." (now, or up to 4 s later) | "Hallway left." first; the other ways: "Straight: 300s. Right: nothing known." |
+| junction, nothing known | junction earcon only | "Hallway left. No signs about 214 yet." |
 | room numbers say wrong way | "Rooms going down. 214 is behind you." | "Last rooms: 220, 218, 216." |
 | relevant room passed | "Room 212. 214 is close." | its side |
 | arrival | earcon + "You've arrived: 214, on your right." | - |
@@ -144,8 +149,10 @@ Never pushed: irrelevant signs, the same sign again within a few metres, a full 
 When signs disagree (or a sign and the user's own knowledge), both are said with when each was
 seen; the user chooses.
 
-**Earcons** (needs a small phone-app change: the app only does TTS today): junction-nothing-known,
-working, arrived. Kept to this set and introduced before a first walk.
+**Earcons**: junction, working, arrived. Kept to this set and introduced before a first walk.
+Junction is built (2026-12-04: `"earcon": "junction"` in the speech message, app plays
+res/raw/earcon_junction.wav, two soft rising notes, through the TTS queue); working and arrived
+not yet.
 
 **Pulled, by voice** (step 1's commands plus new ones; the Read it button stays as a backup,
 glasses gestures parked until the firmware update):

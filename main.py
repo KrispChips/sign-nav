@@ -45,6 +45,12 @@ class Announcer:
         elif self.enabled:
             self.q.put(text)
 
+    def earcon(self, name, kind="place"):
+        """A short sound (e.g. "junction") through the phone; on the PC only printed."""
+        print(f"[EARCON] {name}", flush=True)
+        if self.remote is not None:
+            self.remote.send("", kind, earcon=name)
+
     def _run(self):
         engine = None
         if sys.platform != "darwin":
@@ -369,14 +375,18 @@ def main():
         if d.text:
             speaker.say(d.text, dedupe=False)
 
-    walk_mem, mem_said = None, set()
+    walk_mem, mem_said, junction_speech = None, set(), None
     if guide is not None and not a.no_memory:
+        import narrate
         from memory import Memory
         walk_mem = Memory()            # step 2 (docs/step2-memory.md)
         guide.memory = walk_mem
+        junction_speech = narrate.JunctionSpeech()
 
-    def memory_read(tr, t, entries, rel, mount, ocr_text):
-        """A delivered sign -> the walk's memory; says a wrong-way hint once per corridor."""
+    def memory_read(tr, t, entries, rel, mount, ocr_text, guide_spoke=False):
+        """A delivered sign -> the walk's memory; says a wrong-way hint once per corridor, and
+        a junction's late hint unless the guide just spoke this sign about the goal (it would
+        say the same thing twice)."""
         if walk_mem is None or not entries:
             return
         import narrate
@@ -385,6 +395,12 @@ def main():
                                          ocr_text or None, guide.context)
         if signs:
             walk_mem.sign(t, signs, sign_id=tr.id)
+            late = junction_speech.after_sign(walk_mem, t, guide._goal_words(),
+                                              guide.goal_building(), guide.detail)
+            if guide_spoke:
+                junction_speech.close()
+            elif late:                    # the junction's hint, clear only now
+                speaker.say(late, dedupe=False, kind="place")
         for text, value in rooms:
             walk_mem.room(t, text, value, "right" if rel >= 0 else "left")
         if rooms and walk_mem.cur_edge not in mem_said:
@@ -549,7 +565,8 @@ def main():
             decision = guide.on_read(Read(tr.id, entries, t, rel, mount, ocr_text or None,
                                           heading.value, update=bool(update)))
             sentence = decision.text
-            memory_read(tr, t, update or entries, rel, mount, ocr_text)
+            memory_read(tr, t, update or entries, rel, mount, ocr_text,
+                        guide_spoke=bool(decision.text) and decision.match is not None)
         said = sentence if confirmed else None
         log.write(json.dumps(dict(track=tr.id, t=t, source=source, entries=entries, raw=raw,
                                   mount=mount, rel=rel, q=tr.best_q, info=info,
@@ -628,11 +645,11 @@ def main():
             if walk_mem is not None:
                 walk_mem.place(f.t, {"open_ahead": "open_area"}.get(kind, kind), event.get("side"))
                 if kind == "hallway" and event.get("side") in ("left", "right") and sentence:
-                    import narrate
-                    merged = narrate.junction(walk_mem, event["side"], guide._goal_words(),
-                                              guide.goal_building(), guide.detail)
-                    if merged:          # what the signs said about the goal, at the junction
-                        sentence = merged
+                    # earcon instead of "Hallway left."; the signs' hint now or when it's clear
+                    earcon, sentence = junction_speech.at_junction(
+                        walk_mem, f.t, event["side"], guide._goal_words(),
+                        guide.goal_building(), guide.detail)
+                    speaker.earcon(earcon)
             cv2.imwrite(os.path.join(a.debug_dir, f"{kind}_{f.t:07.1f}s.jpg"), f.image)
             if sentence:
                 speaker.say(sentence, dedupe=False, kind="place")   # each place is announced once

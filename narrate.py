@@ -12,7 +12,7 @@ from __future__ import annotations
 from typing import Optional
 
 from direction import wrap
-from memory import Memory, WayOut
+from memory import AT_JUNCTION_S, Memory, WayOut
 
 MIN_VOTES = 2
 
@@ -55,21 +55,19 @@ def goal_name(w: WayOut, goal_words: str, building: Optional[int] = None) -> str
     return goal_words
 
 
-def junction(mem: Memory, side: str, goal_words: str, building: Optional[int] = None,
-             detail: str = "brief") -> Optional[str]:
-    """At a junction depth just reported ('hallway' on `side`): one merged sentence when the
-    signs say something clear about the goal there, else None."""
+def hint(mem: Memory, goal_words: str, building: Optional[int] = None,
+         detail: str = "brief") -> Optional[str]:
+    """What the signs say about the goal at the current junction, without naming the junction
+    ("Signs said building 14, left." / "Signs disagree about 214."), or None when nothing is
+    clear (the margin rule)."""
     ways = mem.ways_out()
     best, status = goal_choice(ways)
-    head = f"Hallway {side}."
     if status == "disagree":
-        return f"{head} Signs disagree about {goal_words}."
+        return f"Signs disagree about {goal_words}."
     if best is None:
-        if detail == "detailed":
-            return f"{head} No signs about {goal_words} here."
         return None
     n = votes(best)
-    s = f"{head} Sign{'s' if n > 1 else ''} said {goal_name(best, goal_words, building)}, {way_word(best.rel)}."
+    s = f"Sign{'s' if n > 1 else ''} said {goal_name(best, goal_words, building)}, {way_word(best.rel)}."
     if detail == "detailed":
         others = [w for w in ways if w is not best]
         known = [f"{way_word(w.rel).capitalize()}: {', '.join(l.text for l in w.other_labels[:2])}"
@@ -77,6 +75,57 @@ def junction(mem: Memory, side: str, goal_words: str, building: Optional[int] = 
         if known:
             s += " " + ". ".join(known[:2]) + "."
     return s
+
+
+def junction(mem: Memory, side: str, goal_words: str, building: Optional[int] = None,
+             detail: str = "brief") -> Optional[str]:
+    """At a junction depth just reported ('hallway' on `side`): one merged sentence when the
+    signs say something clear about the goal there, else None (Detailed: says so)."""
+    h = hint(mem, goal_words, building, detail)
+    head = f"Hallway {side}."
+    if h is None:
+        return f"{head} No signs about {goal_words} here." if detail == "detailed" else None
+    return f"{head} {h}"
+
+
+class JunctionSpeech:
+    """What is said at a hallway junction (user 2026-12-04): the junction earcon right away, in
+    place of the spoken "Hallway left." warning; then the signs' hint, once, as soon as it is
+    clear: at the junction itself, or from a sign read up to `window` s after it while the user
+    is still at that junction. Never the warning twice. Detailed mode speaks the side too.
+
+    at_junction() -> (earcon name or None, sentence or None); after_sign() -> sentence or None."""
+
+    def __init__(self, window: float = AT_JUNCTION_S):
+        self.window = window
+        self.node: Optional[int] = None     # junction still waiting for its hint
+        self.t = 0.0
+
+    def at_junction(self, mem: Memory, t: float, side: str, goal_words: str,
+                    building: Optional[int] = None, detail: str = "brief"):
+        self.node, self.t = mem.cur_node, t
+        h = hint(mem, goal_words, building, detail)
+        if h is not None:
+            self.node = None
+        if detail == "detailed":
+            return "junction", f"Hallway {side}. " + (h or f"No signs about {goal_words} yet.")
+        return "junction", h
+
+    def close(self):
+        """The junction's hint is no longer wanted (e.g. the guide just spoke that sign)."""
+        self.node = None
+
+    def after_sign(self, mem: Memory, t: float, goal_words: str, building: Optional[int] = None,
+                   detail: str = "brief") -> Optional[str]:
+        if self.node is None:
+            return None
+        if mem.cur_node != self.node or t - self.t > self.window:
+            self.node = None                # walked on: the hint would be about the wrong place
+            return None
+        h = hint(mem, goal_words, building, detail)
+        if h is not None:
+            self.node = None
+        return h
 
 
 def wrong_way(mem: Memory, goal_value: Optional[int], goal_words: str) -> Optional[str]:
